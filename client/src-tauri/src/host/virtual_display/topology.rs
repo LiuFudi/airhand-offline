@@ -291,6 +291,30 @@ pub(super) fn primary_mode() -> Option<Mode> {
     })
 }
 
+/// 桌面上的虚拟显示器当前使用的模式（不在桌面上时为 `None`）。用于发现用户在 Windows
+/// 显示设置里手动改了分辨率，并把它持久化。
+pub(super) fn virtual_mode() -> Option<Mode> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
+    let mut displays = Displays::new();
+    cfg.paths.iter().find_map(|p| {
+        if !active(p) || !displays.is_virtual(p) {
+            return None;
+        }
+        let m = source_mode(&cfg, p)?;
+        let r = p.targetInfo.refreshRate;
+        let hz = if r.Denominator > 0 {
+            (r.Numerator as f64 / r.Denominator as f64).round() as u32
+        } else {
+            60
+        };
+        Some(Mode {
+            width: m.width,
+            height: m.height,
+            hz,
+        })
+    })
+}
+
 /// 只留虚拟显示器在桌面上（防窥）：它已经在桌面上的接着用，不在的接上一个空着的输出，本机的显示器都撤下；
 /// 虚拟显示器从 (0, 0) 起往右排，第一个是主显示器。新接上的输出不指定分辨率，由 Windows 选（驱动的首选）
 pub(super) fn isolate() -> Result<()> {

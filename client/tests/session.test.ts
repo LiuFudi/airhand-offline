@@ -25,10 +25,20 @@ function fakeCanvas() {
   };
 }
 
+function fakeScreen(style: any = {}, rect: { left: number; top: number } = { left: 0, top: 0 }) {
+  return {
+    style, addEventListener() {}, appendChild() {}, getBoundingClientRect: () => rect,
+    ownerDocument: {
+      createElement: () => ({ className: "", style: {}, setAttribute() {} }),
+      addEventListener() {}, removeEventListener() {},
+    },
+  };
+}
+
 /** 假的弹出窗口（见 popout.ts）：显示区域固定，关掉时和真的一样调用 onClosed */
 function fakePopout(w: number, h: number) {
   const p: any = {
-    screen: { style: {}, addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    screen: { ...fakeScreen(), focus() {} },
     viewport: { w, h }, dpr: 1, closed: false, onClosed: null, onResize: null, onChange: null,
     focus() {},
     close() {
@@ -55,6 +65,14 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
+    // 手柄：记下交给了哪个会话、震动、要重发
+    MAX_PADS: 4,
+    gamepads: {
+      claim: () => calls.push(["claim"]),
+      release: () => calls.push(["release"]),
+      resync: () => calls.push(["resync"]),
+      rumble: (_s: any, pad: number, large: number, small: number) => calls.push(["rumble", pad, large, small]),
+    },
     toProblem: (e: any) => e,
     api: {
       connect: (c: any, o: any, _view: any, onEvent: any) => {
@@ -66,6 +84,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "privacyScreen" ? [c.cmd, c.sid, plain(c.screen)]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : [c.cmd, c.sid],
         );
@@ -81,9 +100,9 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
     // 第 0 路的 canvas（构造函数里建的）；之后要的假的 canvas 由 newCanvas 建（记着它在哪个窗口里）
-    canvases: [fakeCanvas()], canvasHome: [null], screen: { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    canvases: [fakeCanvas()], canvasHome: [null], screen: fakeScreen(),
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
-    popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
+    popouts: new Map(), opening: new Map(), cursorSurfaces: new WeakMap(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
@@ -273,7 +292,7 @@ test("画面增强：只给正在操作的会话，关着时不发显示区域�
   Object.assign(s, {
     view: { setLayout: (_stream: number, a: any, l: string) => layouts.push([a, l]) },
     hostEl: area(1920, 1080),
-    screen: { style, getBoundingClientRect: () => ({ left: 10.3, top: 5.6 }) },
+    screen: fakeScreen(style, { left: 10.3, top: 5.6 }),
     frames: [{ w: 1280, h: 720 }], scaleMode: "fit", interactive: true,
     applyCursor() {}, updateView() {},
   });
@@ -455,7 +474,7 @@ test("游戏模式：连接选项里就让对方把光标画进画面；换了�
 
   // 本机指针：游戏模式锁定着不显示，放开了（没锁定）显示普通的指针，好去点画面
   const style: any = {};
-  Object.assign(s, { screen: { style } });
+  Object.assign(s, { screen: fakeScreen(style) });
   input.mode = "game";
   s.refreshCursor();
   assert.equal(style.cursor, "none");
@@ -595,7 +614,7 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   h.store.localCursor = true;
   const style: any = {};
   const hidden: boolean[] = [];
-  Object.assign(s, { screen: { style }, input: { relative: false, setRemoteCursorHidden(h: boolean) { hidden.push(h); } } });
+  Object.assign(s, { screen: fakeScreen(style), input: { relative: false, setRemoteCursorHidden(h: boolean) { hidden.push(h); } } });
   const push = (flags: number) => {
     const b = new Uint8Array(media.HEADER_LEN);
     b[0] = media.CURSOR;
@@ -615,6 +634,62 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   push(1 | 8);
   assert.equal(style.cursor, "none");
   assert.deepEqual(hidden, [false, false, false, false], "一直没有改发相对移动");
+});
+
+test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const sent: any[] = [];
+  Object.assign(s, {
+    sid: 7, foreground: false, interactive: false, gamepadState: null, gamepadDetail: null, gamepadEnabled: true,
+    gamepadClaimed: false, gamepadTold: false, notice: null, hostPlatform: "windows",
+    input: { enqueue: (events: any[], urgent: boolean) => sent.push([plain(events), urgent]), releaseAll() {}, interactive: false },
+    layout() {},
+  });
+  const hub = () => h.calls.filter((c) => Array.isArray(c) && ["claim", "release", "resync"].includes(c[0])).map((c) => c[0]);
+  const press = [{ type: "gamepad", pad: 0, buttons: 0x1000 }];
+
+  // 对方还没说（手机、版本旧的不会说）：就算在前台也不要手柄
+  s.setForeground(true);
+  s.setInteractive(true);
+  assert.deepEqual(hub(), []);
+  // 对方缺驱动：交给这个会话（按下按钮时要说一声），但不发
+  s.onEvent({ type: "gamepad", state: "noDriver", detail: null });
+  assert.deepEqual(hub(), ["claim"]);
+  s.gamepadInput([{ type: "gamepad", pad: 0, leftX: 900 }], false);
+  assert.equal(s.notice, null, "只动了摇杆：不说");
+  s.gamepadInput(press, true);
+  assert.deepEqual(plain(s.notice), { kind: "gamepadUnavailable", state: "noDriver", platform: "windows", detail: null });
+  s.notice = null;
+  s.gamepadInput(press, true);
+  assert.equal(s.notice, null, "一次连接只说一次");
+  assert.deepEqual(sent, []);
+  // 对方装好了驱动：重发手柄现在的样子，之后照常发（按钮马上发）
+  s.onEvent({ type: "gamepad", state: "ready", detail: null });
+  assert.deepEqual(hub(), ["claim", "resync"]);
+  s.gamepadInput(press, true);
+  assert.deepEqual(sent, [[press, true]]);
+  // 插不上：照样发（对方在用到时重试）
+  s.onEvent({ type: "gamepad", state: "failed", detail: "timeout" });
+  s.gamepadInput(press, true);
+  assert.equal(sent.length, 2);
+  // 震动交给手柄
+  s.onEvent({ type: "rumble", pad: 1, large: 200, small: 10 });
+  assert.deepEqual(h.calls.at(-1), ["rumble", 1, 200, 10]);
+  // 关掉开关：对方拔掉所有手柄，之后不发；打开时重发现在的样子
+  s.setGamepadEnabled(false);
+  assert.deepEqual(sent.at(-1), [[0, 1, 2, 3].map((pad) => ({ type: "gamepadRemoved", pad })), true]);
+  s.gamepadInput(press, true);
+  assert.equal(sent.length, 3);
+  s.setGamepadEnabled(true);
+  assert.deepEqual(hub(), ["claim", "resync", "resync"]);
+  // 切走、断开：不再交给它
+  s.setInteractive(false);
+  assert.deepEqual(hub(), ["claim", "resync", "resync", "release"]);
+  s.setInteractive(true);
+  s.sid = null;
+  s.syncGamepads();
+  assert.deepEqual(hub(), ["claim", "resync", "resync", "release", "claim", "release"]);
 });
 
 test("麦克风：对方说了能接、开关打开、正在查看时才告诉对方打开；对方 ready 才采集；切走、断开、本机不允许时关掉", async () => {
@@ -640,10 +715,13 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   // 对方还没说（版本旧的对方不会说）：开关打开也不发
   s.setMicEnabled(true);
   assert.deepEqual(mics(), []);
-  // 对方最初没有 Steam，后来装上了：准备驱动期间不采集，也不重复发送打开请求
+  // 对方最初没有驱动，后来装上了：准备设备期间不采集，也不重复发送打开请求
+  s.onEvent({ type: "mic", state: "noDriver", detail: "usbip-win2 is not installed" });
+  assert.equal(s.micDetail, "usbip-win2 is not installed");
+  s.onEvent({ type: "mic", state: "preparing", detail: null });
+  // 旧版本的 Windows 被控端（Steam Streaming Microphone）也一样
   s.onEvent({ type: "mic", state: "steamMissing", detail: null });
   s.onEvent({ type: "mic", state: "noDevice", detail: null });
-  s.onEvent({ type: "mic", state: "preparing", detail: null });
   s.onEvent({ type: "mic", state: "setupFailed", detail: "restart required" });
   assert.equal(s.micDetail, "restart required");
   assert.deepEqual(mics(), [true]);
@@ -725,6 +803,30 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   assert.equal(s.privacyDetail, "the virtual display didn't show up");
   await s.start();
   assert.equal(opts.privacy, false);
+});
+
+test("防窥虚拟屏：先发送控制机分辨率/刷新率，再打开；重连后自动补发模式", async () => {
+  let opts: any;
+  const h = sessionHarness(async (_code, _resume, o) => {
+    opts = o;
+    return granted;
+  });
+  const s = h.session;
+  await s.start();
+  h.event({ type: "privacy", state: "off", detail: null });
+  const mode = { width: 2560, height: 1440, hz: 120 };
+  s.setPrivacy(true, mode);
+  assert.deepEqual(h.calls.filter((c) => Array.isArray(c) && (c[0] === "privacy" || c[0] === "privacyScreen")), [
+    ["privacyScreen", 7, mode],
+    ["privacy", 7, true],
+  ]);
+  h.event({ type: "privacy", state: "off", detail: null });
+  s.setPrivacy(true, mode);
+  assert.equal(s.privacyWanted, true);
+  await s.start();
+  assert.equal(opts.privacy, true);
+  h.event({ type: "privacy", state: "starting", detail: null });
+  assert.ok(h.calls.some((c) => Array.isArray(c) && c[0] === "privacyScreen" && plain(c[2]).hz === 120));
 });
 
 test("stale completion cannot finish a newer attempt", () => {

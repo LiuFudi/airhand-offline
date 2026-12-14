@@ -8,6 +8,27 @@ export const MAX_DEVICES = 50;
 /** 控制码显示成 "123 456" */
 export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
 
+/** 不是 6 位在线控制码的设备就是离线局域网地址。 */
+export const isLanTarget = (code: string) => !/^[1-9]\d{5}$/.test(code.trim());
+
+/** 选择给用户显示/复制的局域网地址：优先私有 IPv4，其次任意 IPv4，最后 IPv6。 */
+export function primaryLanAddress(addresses: string[]): string | null {
+  const host = (value: string) => value.replace(/^\[([^\]]+)\]:\d+$/, "$1").split(":")[0];
+  // VPN 常给出 172.x，优先常见的家庭/公司 192.168.x，其次 10.x，最后 172.16/12。
+  const privateV4 = addresses
+    .map((address) => {
+      const ip = host(address);
+      if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return null;
+      const [b, c] = ip.split(".").map(Number);
+      const rank =
+        b === 192 && c === 168 ? 0 : b === 10 ? 1 : b === 172 && c >= 16 && c <= 31 ? 2 : null;
+      return rank === null ? null : { address, rank };
+    })
+    .filter((v): v is { address: string; rank: number } => v !== null)
+    .sort((a, b) => a.rank - b.rank)[0]?.address;
+  return privateV4 ?? addresses.find((a) => /^\d+\.\d+\.\d+\.\d+:\d+$/.test(a)) ?? addresses[0] ?? null;
+}
+
 /** 显示的名字：自己起的名字 > 对方的设备名 > 控制码 */
 export const deviceTitle = (d: SavedDevice) => d.alias?.trim() || d.name.trim() || fmtCode(d.code);
 
@@ -24,6 +45,7 @@ export function remember(
     resume: ResumeToken | null;
     quality: QualitySettings | null;
     hostKey?: string | null;
+    authCode?: string | null;
     mouse?: MouseMode | null;
     swapCtrlCommand?: boolean;
   },
@@ -42,6 +64,7 @@ export function remember(
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
     hostKey: seen.hostKey ?? old?.hostKey ?? null,
+    authCode: seen.authCode ?? old?.authCode ?? null,
   };
   return sortDevices([d, ...list.filter((x) => x.code !== seen.code)]).slice(0, MAX_DEVICES);
 }

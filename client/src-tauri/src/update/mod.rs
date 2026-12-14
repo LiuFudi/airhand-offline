@@ -68,7 +68,7 @@ const fn repo_is_valid(s: &str) -> bool {
 
 /// 本平台的安装包在发布里叫 `Airhand_<版本>_<这个>`（见 release.yml 的"发布的文件"）
 pub const ASSET_SUFFIX: &str = if cfg!(windows) {
-    "windows-x64-setup.exe"
+    "windows-x64-install.exe"
 } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     "macos-arm64.dmg"
 } else if cfg!(target_os = "macos") {
@@ -264,7 +264,16 @@ fn parse_digest(d: &str) -> Option<[u8; 32]> {
     airhand_link::secure::unhex32(&hex.to_ascii_lowercase())
 }
 
-/// 从 `releases` 里挑出这个通道上比 `current` 新、有本平台安装包（`Airhand_<版本>_<suffix>`）的最新版本。
+/// Windows 使用 x64 架构、Installer/Portable 角色明确命名；其它平台保持原文件名。
+fn asset_name(version: &Version, suffix: &str) -> String {
+    if suffix == "windows-x64-install.exe" {
+        format!("Airhand-{version}-x64-Win-Installer.exe")
+    } else {
+        format!("Airhand_{version}_{suffix}")
+    }
+}
+
+/// 从 `releases` 里挑出这个通道上比 `current` 新、有本平台安装包的最新版本。
 /// 文件的地址必须在 `repo` 的发布下载地址下面
 pub fn pick(
     releases: Vec<GhRelease>,
@@ -284,7 +293,7 @@ pub fn pick(
             if (channel == Channel::Stable && pre) || v <= *current {
                 return None;
             }
-            let name = format!("Airhand_{v}_{suffix}");
+            let name = asset_name(&v, suffix);
             let a = r.assets.iter().find(|a| a.name == name)?;
             if !a.browser_download_url.starts_with(&download) {
                 return None;
@@ -634,7 +643,7 @@ mod tests {
     use super::*;
 
     const REPO: &str = "sqlpxc/airhand";
-    const SUFFIX: &str = "windows-x64-setup.exe";
+    const SUFFIX: &str = "windows-x64-install.exe";
 
     fn release(tag: &str, prerelease: bool, with_asset: bool) -> GhRelease {
         let v = tag.trim_start_matches('v');
@@ -648,9 +657,10 @@ mod tests {
         }];
         if with_asset {
             assets.push(GhAsset {
-                name: format!("Airhand_{v}_{SUFFIX}"),
+                name: asset_name(&Version::parse(v).unwrap(), SUFFIX),
                 browser_download_url: format!(
-                    "https://github.com/{REPO}/releases/download/{tag}/Airhand_{v}_{SUFFIX}"
+                    "https://github.com/{REPO}/releases/download/{tag}/{}",
+                    asset_name(&Version::parse(v).unwrap(), SUFFIX)
                 ),
                 size: 4_000_000,
                 digest: Some(format!("sha256:{}", "AB".repeat(32))),
@@ -752,7 +762,7 @@ mod tests {
             r.page,
             format!("https://github.com/{REPO}/releases/tag/v0.4.1")
         );
-        assert_eq!(r.asset.name, "Airhand_0.4.1_windows-x64-setup.exe");
+        assert_eq!(r.asset.name, "Airhand-0.4.1-x64-Win-Installer.exe");
         assert_eq!(r.asset.size, 4_000_000);
         assert_eq!(r.asset.sha256, Some([0xab; 32]));
         assert!(r.asset.sums.unwrap().ends_with("/v0.4.1/SHA256SUMS.txt"));
@@ -763,9 +773,9 @@ mod tests {
         // GitHub API 的回答（截取）
         let json = r#"[{"tag_name":"v0.4.1-rc.4","draft":false,"prerelease":true,
             "html_url":"https://github.com/sqlpxc/airhand/releases/tag/v0.4.1-rc.4","published_at":"2026-11-28T10:09:12Z",
-            "assets":[{"name":"Airhand_0.4.1-rc.4_windows-x64-setup.exe","size":4331010,
+            "assets":[{"name":"Airhand-0.4.1-rc.4-x64-Win-Installer.exe","size":4331010,
             "digest":"sha256:eb9901c6be1e4a137095007aeeeb9d3d52a24fd02f3a6c13054db6291d13e714",
-            "browser_download_url":"https://github.com/sqlpxc/airhand/releases/download/v0.4.1-rc.4/Airhand_0.4.1-rc.4_windows-x64-setup.exe"}]}]"#;
+            "browser_download_url":"https://github.com/sqlpxc/airhand/releases/download/v0.4.1-rc.4/Airhand-0.4.1-rc.4-x64-Win-Installer.exe"}]}]"#;
         let list: Vec<GhRelease> = serde_json::from_str(json).unwrap();
         let r = pick(
             list,
@@ -783,12 +793,12 @@ mod tests {
     #[test]
     fn sums_file() {
         let sums = format!(
-            "{}  Airhand_0.4.1_android.apk\n{}  Airhand_0.4.1_windows-x64-setup.exe\n",
+            "{}  Airhand_0.4.1_android.apk\n{}  Airhand-0.4.1-x64-Win-Installer.exe\n",
             "11".repeat(32),
             "CD".repeat(32)
         );
         assert_eq!(
-            sum_of(&sums, "Airhand_0.4.1_windows-x64-setup.exe"),
+            sum_of(&sums, "Airhand-0.4.1-x64-Win-Installer.exe"),
             Some([0xcd; 32])
         );
         assert_eq!(sum_of(&sums, "Airhand_0.4.1_linux-x64.deb"), None);

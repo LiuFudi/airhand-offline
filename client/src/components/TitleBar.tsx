@@ -1,25 +1,35 @@
 // 标签栏：也是无边框窗口的标题栏。
 //
-// [Logo] [多屏总览] [会话标签…] [新建连接] [+]  ……空白（拖动窗口 / 双击最大化）……  [服务器状态] [设置] [— □ ×]
+// [主页] [多屏总览] [会话标签…] [+]  ……空白（拖动窗口 / 双击最大化）……  [正在被控制] [服务器状态] [设置] [— □ ×]
 //
-// macOS 上最左边是系统的红绿灯按钮（没有 Logo），右边没有窗口按钮。能点的按钮都在右边，不和红绿灯挤在一起。
-//
-// 和浏览器一样：按下就切换、拖动排序、中键关闭、关掉当前标签后显示右边的。
-// 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
+// 主页一直在最左边、不能关：本机的控制码和连接别的设备都在那里。连上一台就多一个标签，和浏览器一样：按下就切换、
+// 拖动排序、中键关闭、关掉当前标签后显示右边的。设置不是标签，齿轮按钮打开 / 关上它。
+// macOS 上最左边是系统的红绿灯按钮，右边没有窗口按钮。
+// 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：可交互的按钮不会触发拖动。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
-import type { RemoteSession } from "../lib/session";
-import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
-import { ServerIndicator, SettingsButton } from "./AppMenu";
+import {
+  activeSession,
+  controlledBy,
+  isDesktop,
+  serverStatus,
+  showGrid,
+  store,
+  useSession,
+  useSessionTitle,
+  useStore,
+  type Session,
+} from "../lib/store";
 import {
   IconClose,
   IconGrid,
-  IconMonitor,
   IconPlus,
+  IconSettings,
+  IconTerminal,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -29,16 +39,13 @@ import {
 import { Logo } from "./Logo";
 
 export function TitleBar() {
+  const landing = useStore((s) => !s.sessions.length && s.view === "home");
   return (
-    <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
-      {/* 只是标识，不能点（也是拖动窗口的地方）；macOS 这里是红绿灯 */}
-      {!NATIVE_WINDOW_BUTTONS && (
-        <div className="brand" aria-hidden>
-          <Logo size={18} />
-        </div>
-      )}
+    <header className={`titlebar ${landing ? "landing" : ""} ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
       <TabStrip />
       <div className="title-actions">
+        <ControlledIndicator />
+        <ControlledDot />
         <ServerIndicator />
         <SettingsButton />
       </div>
@@ -56,9 +63,11 @@ function TabStrip() {
   const t = useT();
   const sessions = useStore((s) => s.sessions);
   const view = useStore((s) => s.view);
-  const draft = useStore((s) => s.draft);
+  const busy = useStore((s) => s.draft.busy);
   const grid = useStore(showGrid);
-  const strip = useRef<HTMLDivElement>(null);
+  const web = api.kind === "web";
+  const newTip = t(web ? "connect.title" : "tabs.newTip");
+  const strip = useRef<HTMLElement>(null);
 
   // 标签放不下时可以用滚轮横向滚动；切换后把当前标签滚到看得见的地方
   useEffect(() => {
@@ -83,6 +92,7 @@ function TabStrip() {
     let startX = e.clientX;
     let dragging = false;
     const move = (ev: PointerEvent) => {
+      if (!el.isConnected) return up();
       let dx = ev.clientX - startX;
       if (!dragging) {
         if (Math.abs(dx) < DRAG_THRESHOLD) return;
@@ -130,42 +140,44 @@ function TabStrip() {
   };
 
   return (
-    <div className="tabstrip" ref={strip} role="tablist">
+    <nav className="tabstrip" ref={strip} aria-label={t("tabs.label")}>
+      {/* 主页：Logo 就是它的图标，正在连接时转圈 */}
+      <button
+        type="button"
+        aria-current={view === "home" ? "page" : undefined}
+        className={`tab home-tab ${view === "home" ? "active" : ""}`}
+        title={t(web ? "tabs.home" : "tabs.homeTip")}
+        onMouseDown={keepFocus}
+        onClick={store.goHome}
+      >
+        <span className="tab-icon">{busy ? <span className="spinner tiny" /> : <Logo size={sessions.length ? 18 : 26} />}</span>
+        <span className="tab-title">{sessions.length ? t("tabs.home") : "Airhand"}</span>
+        {web && !sessions.length && <span className="web-label">{t("tabs.web")}</span>}
+      </button>
       {grid && (
-        <div
-          role="tab"
-          aria-selected={view === "grid"}
+        <button
+          type="button"
+          aria-current={view === "grid" ? "page" : undefined}
+          aria-label={`${t("tabs.grid")} ${sessions.filter(isDesktop).length}`}
           className={`tab pinned ${view === "grid" ? "active" : ""}`}
           title={t("tabs.grid")}
-          onPointerDown={(e) => e.button === 0 && store.setView("grid")}
           onMouseDown={keepFocus}
+          onClick={() => store.setView("grid")}
         >
           <IconGrid size={15} />
-          <span className="tab-count">{sessions.length}</span>
-        </div>
+          <span className="tab-count">{sessions.filter(isDesktop).length}</span>
+        </button>
       )}
+      {sessions.length > 0 && <span className="tab-divider" aria-hidden />}
       {sessions.map((s) => (
         <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
       ))}
-      {draft && (
-        <div
-          role="tab"
-          aria-selected={view === "new"}
-          className={`tab draft ${view === "new" ? "active" : ""}`}
-          title={t("tabs.new")}
-          onPointerDown={(e) => e.button === 0 && store.setView("new")}
-          {...middleClickCloses("new")}
-        >
-          <span className="tab-icon">{draft.busy ? <span className="spinner tiny" /> : <IconMonitor size={15} />}</span>
-          <span className="tab-title">{t("tabs.new")}</span>
-          {/* 没有会话时它是唯一的标签，不能关 */}
-          {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
-        </div>
+      {sessions.length > 0 && (
+        <button type="button" className="tab-add" title={newTip} aria-label={newTip} onMouseDown={keepFocus} onClick={store.goHome}>
+          <IconPlus size={16} />
+        </button>
       )}
-      <button className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
-        <IconPlus size={16} />
-      </button>
-    </div>
+    </nav>
   );
 }
 
@@ -176,53 +188,63 @@ function SessionTab({
   active,
   onPress,
 }: {
-  s: RemoteSession;
+  s: Session;
   active: boolean;
   onPress: (e: ReactPointerEvent<HTMLElement>, id: string) => void;
 }) {
   const t = useT();
   useSession(s);
   const name = useSessionTitle(s);
+  const terminal = s.kind === "terminal";
+  const label = `${name} · ${t(terminal ? "terminal.label" : "connect.desktop")} · ${fmtCode(s.code)}`;
+  const closeTitle = t(api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
-      role="tab"
-      aria-selected={active}
       data-session={s.id}
-      className={`tab ${active ? "active" : ""} ${s.state}`}
-      title={`${name} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
+      className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
+      title={`${label}\n${sessionStateText(s)}`}
+      data-tauri-drag-region="false"
       onPointerDown={(e) => onPress(e, s.id)}
-      {...middleClickCloses(s.id)}
-    >
-      <span className="tab-icon">
-        {BUSY.has(s.state) ? (
-          <span className="spinner tiny" />
-        ) : s.state === "closed" ? (
-          <IconWarn size={14} className="tab-warn" />
-        ) : (
-          <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
-        )}
-      </span>
-      <span className="tab-title">{name}</span>
-      <CloseButton view={s.id} title={t("tabs.closeSession")} />
-    </div>
-  );
-}
-
-function CloseButton({ view, title }: { view: string; title: string }) {
-  return (
-    <button
-      className="tab-close"
-      title={title}
-      // 不要触发标签的切换和拖动
-      onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={keepFocus}
-      onClick={(e) => {
-        e.stopPropagation();
-        closeTab(view);
+      onAuxClick={(e) => {
+        // 中键点标签 = 关闭（并且不出现中键自动滚动）
+        if (e.button === 1) closeTab(s.id);
       }}
     >
-      <IconClose size={12} />
-    </button>
+      <button
+        type="button"
+        className="tab-select"
+        aria-label={label}
+        aria-current={active ? "page" : undefined}
+        onClick={(e) => { if (e.detail === 0) store.setView(s.id); }}
+      >
+        <span className="tab-icon">
+          {BUSY.has(s.state) ? (
+            <span className="spinner tiny" />
+          ) : s.state === "closed" ? (
+            <IconWarn size={14} className="tab-warn" />
+          ) : terminal ? (
+            // 终端标签：用终端的图标，和同一台电脑的桌面标签区分开
+            <IconTerminal size={15} className={`tab-term ${s.state}`} />
+          ) : (
+            <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
+          )}
+        </span>
+        <span className="tab-title">{name}</span>
+      </button>
+      <button
+        type="button"
+        className="tab-close"
+        title={closeTitle}
+        aria-label={`${closeTitle} ${label}`}
+        // 不要触发标签的切换和拖动
+        onPointerDown={(e) => e.stopPropagation()}
+        onMouseDown={keepFocus}
+        onClick={() => closeTab(s.id)}
+      >
+        <IconClose size={12} />
+      </button>
+    </div>
   );
 }
 
@@ -232,13 +254,102 @@ function CloseButton({ view, title }: { view: string; title: string }) {
  */
 const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 
-/** 中键点标签 = 关闭（并且不出现中键自动滚动） */
-const middleClickCloses = (view: string) => ({
-  onMouseDown: keepFocus,
-  onAuxClick: (e: React.MouseEvent) => {
-    if (e.button === 1) closeTab(view);
-  },
-});
+// ───────────────────────── 右侧 ─────────────────────────
+
+/** 有人在控制本机（桌面版）：一直提醒着，点一下回主页看是谁、断开他们 */
+function ControlledIndicator() {
+  const t = useT();
+  const n = useStore(controlledBy);
+  if (n === 0) return null;
+  return (
+    <button
+      className="pill-btn warn"
+      title={t("host.controlledBy", { n })}
+      onMouseDown={keepFocus}
+      onClick={() => {
+        store.setView("home");
+        requestAnimationFrame(() => document.querySelector(".controllers")?.scrollIntoView({ block: "nearest" }));
+      }}
+    >
+      <span className="dot live-ring" />
+      <span className="pill-text">{t("tabs.controlled")}</span>
+      {n > 1 && <span className="pill-count">{n}</span>}
+    </button>
+  );
+}
+
+/** 即使窗口失焦、被控制提示被挤掉，右上角也一直有一个红点。 */
+function ControlledDot() {
+  const t = useT();
+  const n = useStore(controlledBy);
+  if (n === 0) return null;
+  const label = t("host.controlledBy", { n });
+  return <span className="title-controlled-dot" role="status" title={label} aria-label={label} />;
+}
+
+/** 始终同时显示指示灯和连接状态，点击直达服务器设置。 */
+function ServerIndicator() {
+  const t = useT();
+  const status = useStore(serverStatus);
+  const server = useStore((s) => s.server);
+  const app = useStore((s) => s.app);
+  const active = useStore(activeSession);
+  useSession(active);
+  const draftLan = useStore((s) => s.draft.networkMode === "offline");
+  const lanReady = useStore((s) => !!s.host?.lan.listening);
+  // Follow the active session path; the home draft must not override it.
+  const activeLan = active?.networkMode === "offline";
+  const lanMode = active ? activeLan : draftLan;
+  const trying = !!active && active.state !== "live" && active.state !== "closed";
+  const shown = active
+    ? activeLan
+      ? active.state === "closed" ? "offline" : "lan"
+      : active.state === "live" ? "connected" : active.state === "closed" ? "offline" : "connecting"
+    : lanMode ? (lanReady ? "lan" : "offline") : status;
+  const short = active
+    ? activeLan
+      ? t("server.short.lan")
+      : active.state === "live" ? t("server.short.relay") : t(`server.short.${shown}` as const)
+    : lanMode ? t("server.short.lan") : t(`server.short.${status}` as const);
+  const label = active
+    ? activeLan ? t("server.activeLan") : t("server.activeRelay")
+    : lanMode ? t("server.offlineLan") : t(`server.${server.state}`);
+  return (
+    <button
+      className={`pill-btn server ${shown} ${trying ? "trying" : ""}`}
+      title={`${lanMode ? t("connect.offline") : t("server.title")} · ${label}${!lanMode && app && server.state === "connected" ? ` · ${app.server}` : ""}`}
+      aria-label={`${t("server.title")} · ${label}`}
+      onMouseDown={keepFocus}
+      onClick={() => store.openSettings(lanMode ? "host" : "server")}
+    >
+      <span className="dot" />
+      <span className="pill-text">{short}</span>
+    </button>
+  );
+}
+
+/** 设置：再点一次回到原来的页面。找到了新版本时齿轮上有个小点 */
+function SettingsButton() {
+  const t = useT();
+  const on = useStore((s) => s.view === "settings");
+  const update = useStore((s) => (s.update?.enabled && s.update.state === "available" ? s.update.release.version : null));
+  const hint = t(api.kind === "web" ? "settings.title" : "tabs.settingsTip");
+  const title = update ? `${hint} · ${t("update.badge", { version: update })}` : hint;
+  return (
+    <button
+      className={`title-btn ${on ? "on" : ""}`}
+      title={title}
+      aria-label={title}
+      aria-pressed={on}
+      onMouseDown={keepFocus}
+      onClick={() => store.openSettings()}
+    >
+      <IconSettings size={18} />
+      <span className="settings-label">{t("settings.title")}</span>
+      {update && <span className="title-dot" />}
+    </button>
+  );
+}
 
 // ───────────────────────── 窗口按钮 ─────────────────────────
 
@@ -258,19 +369,21 @@ function WindowButtons() {
   }, [frame]);
   return (
     <div className="win-buttons">
-      <button className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}>
+      <button type="button" className="win-btn" title={t("window.minimize")} aria-label={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}>
         <IconWinMinimize />
       </button>
       <button
+        type="button"
         className="win-btn"
         title={maximized ? t("window.restore") : t("window.maximize")}
+        aria-label={maximized ? t("window.restore") : t("window.maximize")}
         onMouseDown={keepFocus}
         onClick={() => void frame.toggleMaximize()}
       >
         {maximized ? <IconWinRestore /> : <IconWinMaximize />}
       </button>
       {/* 和系统的关闭按钮一样：有会话时先确认（见 App 里的 onCloseRequested） */}
-      <button className="win-btn close" title={t("window.close")} onClick={() => void frame.close()}>
+      <button type="button" className="win-btn close" title={t("window.close")} aria-label={t("window.close")} onClick={() => void frame.close()}>
         <IconWinClose />
       </button>
     </div>

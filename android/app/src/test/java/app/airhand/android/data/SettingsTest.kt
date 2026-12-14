@@ -1,5 +1,6 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.NetworkMode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +41,29 @@ class SettingsTest {
         assertEquals(100, Settings.parse(JSONObject().put("touchScrollSpeed", 1)).touchScrollSpeed)
         // 双指滚动能设到按 dp 换算之前的速度（密度 3 的手机是 600%）
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
+    }
+
+    @Test
+    fun networkModeAndLegacyLoopbackMigration() {
+        assertEquals(NetworkMode.ONLINE, Settings().networkMode)
+        val lan = Settings(networkMode = NetworkMode.OFFLINE)
+        assertEquals(lan, Settings.parse(lan.toJson()))
+        val default = Settings()
+        val migrated = Settings.parse(JSONObject().put("server", "127.0.0.1:4433"))
+        assertEquals(default.server, migrated.server)
+        // A previous explicit loopback setting is still invalid on Android: 127.0.0.1 points at
+        // the phone itself, so migrate it and discard the stale certificate pin as well.
+        val explicitLocal = Settings.parse(
+            JSONObject()
+                .put("server", "127.0.0.1:4433")
+                .put("fingerprint", "ab".repeat(32))
+                .put("trustedServer", "127.0.0.1:4433")
+                .put("trustedFp", "cd".repeat(32)),
+        )
+        assertEquals(default.server, explicitLocal.server)
+        assertEquals("", explicitLocal.fingerprint)
+        assertEquals("", explicitLocal.trustedServer)
+        assertEquals("", explicitLocal.trustedFp)
     }
 
     /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */

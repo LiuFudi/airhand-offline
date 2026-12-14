@@ -208,7 +208,9 @@ impl Platform for Phone {
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
-            Request::Privacy(_) => {}
+            Request::Privacy(_) | Request::PrivacyScreen(_) => {}
+            // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
+            Request::Terminal(_) => {}
         }
         Ok(())
     }
@@ -361,6 +363,7 @@ mod tests {
                 audio: false,
                 view: Vec::new(),
                 privacy: false,
+                terminal: false,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

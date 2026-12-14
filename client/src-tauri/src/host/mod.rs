@@ -6,8 +6,11 @@ pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
 pub(crate) mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod dock;
 pub mod encoder;
 pub(crate) mod ending;
+pub(crate) mod gamepad;
 pub mod gate;
 mod input;
 #[cfg(target_os = "macos")]
@@ -19,10 +22,12 @@ mod power;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 mod session;
+pub(crate) mod terminal;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use airhand_link::ServerState;
@@ -32,7 +37,8 @@ use airhand_proto::signal::Reclaim;
 
 use gate::DesktopGate;
 use tauri::async_runtime::JoinHandle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 pub use airhand_link::host::HostCmd;
@@ -150,8 +156,8 @@ pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
 
 /// 本机的控制码和取回它用的密钥（服务器分配的，固定不变，见 `airhand_proto::signal` 的"固定控制码"）。克隆出来的是同一份。
 ///
-/// 同一个进程里被控端会停下再启动：macOS / Linux 打开控制台时被控端停下，关掉控制台再启动（见
-/// [`crate::status::HOST_WITH_CONSOLE`]）。再启动时要接着用现在的控制码，所以服务器分配、更换控制码、换密钥时都记在这里，
+/// 同一个进程里被控端停下再启动时（托盘进程里被控端一直运行，现在只有测试这样做；以前 macOS / Linux 打开控制台时
+/// 被控端会停下）要接着用现在的控制码，所以服务器分配、更换控制码、换密钥时都记在这里，
 /// 不能再从 [`config::settings`] 拿：那是进程启动时读到的内容，之后的变化都不在里面——拿着它去取回，
 /// 刚装好（还没有控制码）时每次都会领到一个新的，更换过控制码时又会把换掉的旧控制码取回来。
 /// 只在内存里：配置文件写不进去时，这次运行里也不会丢
@@ -176,7 +182,9 @@ impl HostCode {
 
 pub struct HostService {
     task: JoinHandle<()>,
+    _offline_task: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
+    offline_cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
     /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
     _hosting: power::Hosting,
@@ -190,19 +198,27 @@ impl HostService {
         let lock_on_end = Some(ending::lock_on_end());
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
+        let remote_terminal = Some(terminal::allowed());
         hub.send_if_modified(|s| {
-            let changed =
-                s.host.lock_on_end != lock_on_end || s.host.prevent_sleep != prevent_sleep;
+            let changed = s.host.lock_on_end != lock_on_end
+                || s.host.prevent_sleep != prevent_sleep
+                || s.host.remote_terminal != remote_terminal;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
+            s.host.remote_terminal = remote_terminal;
             changed
         });
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
+        let task = tauri::async_runtime::spawn(run(hub.clone(), gate.clone(), code, rx));
+        let (offline_cmd, offline_rx) = mpsc::unbounded_channel();
+        let offline_task =
+            tauri::async_runtime::spawn(run_offline(hub.clone(), gate.clone(), offline_rx));
         Self {
             task,
+            _offline_task: offline_task,
             cmd,
+            offline_cmd,
             gate,
             _hosting: power::hosting(),
         }
@@ -210,6 +226,7 @@ impl HostService {
 
     pub fn send(&self, c: HostCmd) {
         let _ = self.cmd.send(c);
+        let _ = self.offline_cmd.send(c);
     }
 
     /// 本机的身份、配对码、配对过的控制端（托盘菜单里换配对码、忘掉配对过的控制端）
@@ -231,35 +248,156 @@ impl Drop for HostService {
     }
 }
 
+/// 离线 LAN 被控端：不依赖中转服务器，监听本机 UDP 4434（可用 `AIRHAND_LAN_PORT` 覆盖）。
+async fn run_offline(
+    hub: StatusHub,
+    gate: Arc<DesktopGate>,
+    mut cmds: mpsc::UnboundedReceiver<HostCmd>,
+) {
+    let port = std::env::var("AIRHAND_LAN_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(airhand_link::lan::PORT);
+    let bind = std::net::SocketAddr::from(([0, 0, 0, 0], port));
+    publish_lan(&hub, false, port, Vec::new());
+    loop {
+        let listener = match airhand_link::lan::LanListener::bind(bind) {
+            Ok(listener) => listener,
+            Err(e) => {
+                warn!("can't start the offline LAN listener on {bind}: {e:#}");
+                publish_lan(&hub, false, port, Vec::new());
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                continue;
+            }
+        };
+        let addresses = airhand_link::lan::local_addresses(port).await;
+        publish_lan(&hub, true, port, addresses.clone());
+        info!(?addresses, "offline LAN host is listening");
+        let (kick, _) = watch::channel(airhand_proto::session::ByeReason::Kicked);
+        let mut sessions: JoinSet<u64> = JoinSet::new();
+        let mut connections: HashMap<u64, quinn::Connection> = HashMap::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => match accepted {
+                    Ok(accepted) => {
+                        let (inc, router_guard) = accepted.into_incoming(kick.subscribe());
+                        let session_id = inc.session_id;
+                        let gate = gate.clone();
+                        let conn = inc.conn.clone();
+                        connections.insert(session_id, conn.clone());
+                        sessions.spawn(async move {
+                            let _router_guard = router_guard;
+                            let _ = session::run(inc, gate).await;
+                            conn.close(0u32.into(), b"offline session ended");
+                            session_id
+                        });
+                    }
+                    Err(e) => {
+                        warn!("accepting an offline LAN controller failed: {e:#}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                },
+                Some(done) = sessions.join_next() => {
+                    if let Ok(id) = done {
+                        connections.remove(&id);
+                    }
+                }
+                cmd = cmds.recv() => {
+                    let Some(cmd) = cmd else {
+                        publish_lan(&hub, false, port, Vec::new());
+                        return;
+                    };
+                    let reason = cmd.reason();
+                    kick.send_modify(|current| *current = reason);
+                    hub.send_modify(|st| st.host.controllers.clear());
+                    if cmd == HostCmd::NewCode {
+                        gate.reset();
+                    }
+                    // Let sessions send Bye, then close every accepted connection so an immediate
+                    // re-entry with the same LAN auth code cannot resurrect the old session.
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    for connection in connections.values() {
+                        connection.close(0u32.into(), b"kicked by host");
+                    }
+                    connections.clear();
+                }
+            }
+        }
+    }
+}
+
+fn publish_lan(hub: &StatusHub, listening: bool, port: u16, addresses: Vec<String>) {
+    hub.send_if_modified(|st| {
+        let lan = crate::status::LanStatus {
+            listening,
+            port,
+            addresses,
+        };
+        if st.host.lan == lan {
+            false
+        } else {
+            st.host.lan = lan;
+            true
+        }
+    });
+}
+
 async fn run(
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
-    cmds: mpsc::UnboundedReceiver<HostCmd>,
+    mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
-    // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
-    let reclaim = code.current();
     let events = Arc::new(TrayStatus {
         hub,
         gate: gate.clone(),
-        code,
+        code: code.clone(),
     });
-    airhand_link::host::run(
-        config::link(),
-        config::persistent(),
-        reclaim,
-        events,
-        move |inc| {
+    let mut links = config::watch_link();
+    loop {
+        let link = links.borrow_and_update().clone();
+        {
+            // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
+            let reclaim = code.current();
+            // 换服务器时要把这一轮整个丢掉：命令经一个每轮新建的通道转过去
+            let (tx, rx) = mpsc::unbounded_channel();
             let gate = gate.clone();
-            async move {
-                let _ = session::run(inc, gate).await;
+            let host = airhand_link::host::run(
+                link,
+                config::persistent(),
+                reclaim,
+                events.clone(),
+                move |inc| {
+                    let gate = gate.clone();
+                    async move {
+                        let _ = session::run(inc, gate).await;
+                    }
+                },
+                rx,
+            );
+            tokio::pin!(host);
+            loop {
+                tokio::select! {
+                    // 不会结束（一直重连）
+                    () = &mut host => break,
+                    Some(cmd) = cmds.recv() => {
+                        let _ = tx.send(cmd);
+                    }
+                    // 控制台里换了服务器设置（见 config::set_server）
+                    Ok(()) = links.changed() => {
+                        info!("the relay server settings changed, reconnecting the host");
+                        break;
+                    }
+                }
             }
-        },
-        cmds,
-    )
-    .await;
+        }
+        // 旧的连接和它上面的会话已经随着上面那一轮结束了：托盘里的控制码、正在控制本机的控制端都清掉，
+        // 用新的设置重新连接（控制码照样先试着取回）
+        events.offline();
+    }
 }
 
 /// 被控端的状态写进托盘的 [`StatusHub`]，控制码记在 [`HostCode`] 里，并保存在 config.toml 里
@@ -313,6 +451,9 @@ impl HostEvents for TrayStatus {
     }
 
     fn kicked(&self, cmd: HostCmd) {
+        self.hub.send_modify(|s| s.host.controllers.clear());
+        // 断线后留着等控制端接回来的终端也结束（开着的随会话结束）
+        terminal::kill_all();
         // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {
             self.gate.reset();

@@ -81,6 +81,8 @@ final class ProtocolTests: XCTestCase {
         let mine: [JSON] = [
             Input.move(0.5, 0.25), Input.delta(-3, 7), Input.button("right", true), Input.wheel(0, -120), Input.key("KeyA", false),
             Input.text("你好"), Input.releaseAll(), Input.touch(1, "down", 0.25, 0.75), Input.system(.back),
+            Input.gamepad(1, PadState(buttons: XInput.a | XInput.dpadUp, rightTrigger: 255, leftX: -32768, leftY: 32767, rightY: -1)),
+            Input.gamepadRemoved(1),
         ]
         let theirs = Self.fixture["input"] as! [Any]
         XCTAssertEqual(mine.count, theirs.count)
@@ -98,6 +100,44 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
+        // 远程终端（TerminalSession）
+        XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
+                           find("terminalOpen")))
+        XCTAssertTrue(same(Commands.terminalInput(3, 1, "ls\r"), find("terminalInput")))
+        XCTAssertTrue(same(Commands.terminalResize(3, 1, cols: 80, rows: 24), find("terminalResize")))
+        XCTAssertTrue(same(Commands.terminalAck(3, 1, 8192), find("terminalAck")))
+        XCTAssertTrue(same(Commands.terminalClose(3, 1), find("terminalClose")))
+        // 新开的终端：resume 是 null
+        XCTAssertTrue(Commands.terminalOpen(3, 2, cols: 80, rows: 24, resume: nil)["resume"] is NSNull)
+    }
+
+    /// 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面
+    func testTerminalConnectOption() {
+        let q = Quality(fps: 30, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264)
+        let t = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, terminal: true)
+        XCTAssertEqual(t["terminal"] as? Bool, true)
+        let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
+        XCTAssertNil(d["terminal"])
+    }
+
+    /// 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`）；不认识的当作不支持。手柄的状态换算、合并和控制台一样
+    func testGamepads() {
+        XCTAssertEqual(GamepadSupport.allCases.map(\.rawValue), ["unsupported", "noDriver", "noPermission", "ready", "failed"])
+        XCTAssertEqual(GamepadSupport.fromWire("somethingNew"), .unsupported)
+        XCTAssertEqual(GamepadSupport.allCases.filter(\.usable), [.ready, .failed])
+        XCTAssertEqual(PadState.stick(-1), -32768)
+        XCTAssertEqual(PadState.stick(1), 32767)
+        XCTAssertEqual(PadState.stick(0.5), 16384)
+        XCTAssertEqual(PadState.trigger(2), 255)
+        XCTAssertTrue(PadState().differs(from: nil))
+        XCTAssertTrue(PadState(leftX: 1).differs(from: PadState()))
+        XCTAssertFalse(PadState(leftX: 1000 + PadState.stickStep - 1).differs(from: PadState(leftX: 1000)))
+        var pending: [JSON] = []
+        for e in [Input.gamepad(0, PadState(leftX: 1)), Input.gamepad(0, PadState(leftX: 2)),
+                  Input.gamepad(0, PadState(buttons: XInput.a, leftX: 3)), Input.gamepad(1, PadState(buttons: XInput.a))] {
+            Input.append(&pending, e)
+        }
+        XCTAssertEqual(pending.compactMap { $0.int("leftX") }, [2, 3, 0])
     }
 
     /// 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了

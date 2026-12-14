@@ -7,7 +7,7 @@ import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
-import { useSession, useSessionTitle, useStore } from "../lib/store";
+import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
 
@@ -16,7 +16,7 @@ export function Popouts() {
   const sessions = useStore((st) => st.sessions);
   return (
     <>
-      {sessions.map((s) => (
+      {sessions.filter(isDesktop).map((s) => (
         <SessionPopouts key={s.id} s={s} />
       ))}
     </>
@@ -64,6 +64,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <button
           className={`tb-btn icon ${fullscreen ? "on" : ""}`}
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
+          aria-label={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
           // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
           onClick={() => void p.setFullscreen(!fullscreen)}
         >
@@ -72,6 +73,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <button
           className="tb-btn icon"
           title={t("session.popIn")}
+          aria-label={t("session.popIn")}
           onClick={() => {
             s.dockDisplay(display);
             window.focus();

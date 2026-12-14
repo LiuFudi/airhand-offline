@@ -13,13 +13,14 @@
 | 所有系统 | 较新的 stable Rust（edition 2024）、Node.js 20+、CMake（编译 libopus） |
 | Windows | Windows 10/11。WebView2 一般是系统自带的，没有时安装程序会自动下载安装 |
 | macOS | macOS 13 及以上，Xcode 命令行工具（需 macOS 14.2 或更新的 SDK 来编译麦克风转发，`xcode-select --install`）；CMake 可以用 `brew install cmake` 安装 |
-| Linux | Tauri 的依赖、PulseAudio 和 PipeWire 开发库，以及控制台解码视频用的 GStreamer 插件（见下） |
+| Linux | Tauri 的依赖、PulseAudio / PipeWire / GStreamer 开发库，以及硬编与控制台解码视频用的 GStreamer 插件（见下） |
 
 Debian / Ubuntu：
 
 ```bash
 sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
   libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
@@ -27,12 +28,12 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
 
 构建时用环境变量 `AIRHAND_SERVER` 和 `AIRHAND_SERVER_FP` 设置，也可以直接修改 `client/src-tauri/src/config.rs` 里的默认值：
 
-- 不设置 `AIRHAND_SERVER` 时连接 `127.0.0.1:4433`
+- 不设置 `AIRHAND_SERVER` 时使用原作者云端中转 `39.105.40.56:4433`；本地开发可显式设为 `127.0.0.1:4433`
 - 指纹的格式不对（不是 64 位十六进制，允许用 `:` 或空格分隔）时构建会直接报错
-- 它们只是默认值，装好之后 `config.toml` 里的 `server`、`server_fp` 优先（见[配置文件](usage.zh-CN.md#配置文件)）。那里的 `server_fp` 写错了会拒绝所有连接，而不是不校验
+- 它们只是默认值，装好之后 `config.toml` 里的 `server`、`server_fp` 优先（也可以在控制台里点服务器状态修改，见[配置文件](usage.zh-CN.md#配置文件)）。那里的 `server_fp` 写错了会拒绝所有连接，而不是不校验
 
 > [!NOTE]
-> `AIRHAND_SERVER_FP` 留空时，客户端第一次连上服务器时记住它的证书（`config.toml` 里的 `[server_trust]`），之后证书变了就拒绝连接（首次连接时信任，控制台左上角显示“首次连接时信任”）。只有第一次连接防不了中间人，正式发布时请固定指纹。服务器有意换了证书时，删掉 `config.toml` 里的 `[server_trust]`。
+> `AIRHAND_SERVER_FP` 留空时，客户端第一次连上服务器时记住它的证书（`config.toml` 里的 `[server_trust]`），之后证书变了就拒绝连接（首次连接时信任，控制台的服务器详情里显示“首次连接时信任”）。只有第一次连接防不了中间人，正式发布时请固定指纹。服务器有意换了证书时，在控制台的服务器详情里填上新证书的指纹，或者删掉 `config.toml` 里的 `[server_trust]`。
 
 ### 自动更新
 
@@ -66,7 +67,7 @@ npm run tauri build
 
 | 系统 | 文件 |
 |---|---|
-| Windows | `bundle/nsis/Airhand_<版本>_x64-setup.exe`：安装程序 |
+| Windows | `Airhand-<版本>-x64-Win-Installer.exe`（安装版）、`Airhand-<版本>-x64-Win-Portable.zip`（便携版） |
 | macOS | `bundle/macos/Airhand.app`（约 8 MB）、`bundle/dmg/Airhand_<版本>_<架构>.dmg` |
 | Linux | `airhand`（单个文件，约 10 MB）、`bundle/deb/Airhand_<版本>_amd64.deb`（会自动装上托盘、声音、GStreamer 依赖） |
 
@@ -74,6 +75,7 @@ npm run tauri build
 
 - 安装程序可以为所有用户安装并注册系统服务，也可以仅为当前用户安装（见 [Windows 安装版](usage.zh-CN.md#windows-安装版)），附加步骤在 `client/src-tauri/windows/hooks.nsh`
 - 虚拟显示器驱动（MttVDD，见[虚拟显示器](usage.zh-CN.md#虚拟显示器)）在 `client/src-tauri/windows/vdd/` 里，打包时放进安装目录的 `vdd\`（`tauri.windows.conf.json` 的 `resources`）。这几个文件原样取自它的发布包、带着签名，不要改；更新方法见那里的 `README.md`
+- 手柄驱动 usbip-win2（见[手柄](usage.zh-CN.md#手柄)）是把它自己的安装程序（约 25 MB）打进安装包，不放在仓库里：打包之前 `tauri build` 会运行 `client/scripts/fetch-usbip-win2.mjs`（`tauri.windows.conf.json` 的 `beforeBundleCommand`），把固定版本下载到 `client/src-tauri/windows/usbip/`、核对 SHA-256（只下一次，之后的构建接着用）。下载不了时 CI 报错；本机构建只警告，打出来的安装包不带 usbip-win2（安装时也就不问）。更新方法见那里的 `README.md`
 - `npm run tauri build -- --no-bundle` 只生成 `airhand.exe`，但发布版没有安装时不能运行
 - C 运行时是静态链接的，不需要装 VC++ 运行库
 - Media Foundation 是延迟加载的，Windows N 版（没装媒体功能包）也能运行，会改用软件编码
@@ -91,19 +93,25 @@ npm run tauri build
 
 ```bash
 # Android SDK 里的 sdkmanager（或者在 Android Studio 的 SDK Manager 里勾选）
-sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 ```
 
-然后在 `android/` 里构建（Gradle 会先用 cargo-ndk 编译 `android/native` 里的 Rust 核心）。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
+远程终端的页面用桌面控制台的 xterm.js，所以先装一次客户端的依赖（`client/node_modules`，这里只要 `--omit=dev` 的就够了）：
+
+```bash
+cd client && npm ci --omit=dev --ignore-scripts && cd ..
+```
+
+然后在 `android/` 里构建（Gradle 会先用 cargo-ndk 编译 `android/native` 里的 Rust 核心，再把 `client/mobile-terminal` 和 xterm.js 一起拷进应用的 assets）。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
 
 Windows（PowerShell）：
 
 ```powershell
 cd android
 # 告诉 Gradle Android SDK 在哪里（或者设置环境变量 ANDROID_HOME）
-"sdk.dir=C:/Users/<你>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
+"sdk.dir=C\:/Users/<你>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
 $env:AIRHAND_SERVER    = "relay.example.com:4433"
 $env:AIRHAND_SERVER_FP = "<服务器证书指纹>"
 ./gradlew assembleRelease

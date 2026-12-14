@@ -23,6 +23,15 @@ function base({ size = 18, ...rest }: P, children: React.ReactNode) {
 }
 
 export const IconPlus = (p: P) => base(p, <path d="M12 5v14M5 12h14" />);
+/** 终端（远程终端：不传画面，只开命令行） */
+export const IconTerminal = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5" />
+    </>,
+  );
 /** 鼠标（鼠标菜单：自动模式） */
 export const IconMouse = (p: P) =>
   base(
@@ -42,6 +51,17 @@ export const IconGamepad = (p: P) =>
       <path d="M7.5 7h9a4.5 4.5 0 0 1 4.4 5.4l-.9 4.3a2.3 2.3 0 0 1-4 1L14.3 16H9.7L8 17.7a2.3 2.3 0 0 1-4-1l-.9-4.3A4.5 4.5 0 0 1 7.5 7z" />
       <path d="M8 10v3M6.5 11.5h3" />
       <path d="M15.5 10.5h.01M17 12.5h.01" />
+    </>,
+  );
+/** 本机的手柄插到对方电脑上（工具栏的手柄按钮）：两个摇杆，和鼠标的游戏模式分开 */
+export const IconController = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M7.5 7h9a4.5 4.5 0 0 1 4.4 5.4l-.9 4.3a2.3 2.3 0 0 1-4 1L14.3 16H9.7L8 17.7a2.3 2.3 0 0 1-4-1l-.9-4.3A4.5 4.5 0 0 1 7.5 7z" />
+      <circle cx="8.5" cy="11.2" r="1.6" />
+      <circle cx="15.5" cy="13" r="1.6" />
+      <path d="M12 4v3" />
     </>,
   );
 export const IconGrid = (p: P) =>
@@ -152,7 +172,6 @@ export const IconPower = (p: P) => base(p, <path d="M12 3v8M6.4 6.6a8 8 0 1 0 11
 export const IconRefresh = (p: P) =>
   base(p, <path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />);
 export const IconChevron = (p: P) => base(p, <path d="M6 9l6 6 6-6" />);
-export const IconSwap = (p: P) => base(p, <path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7" />);
 export const IconFit = (p: P) =>
   base(
     p,
@@ -219,6 +238,81 @@ export const IconSearch = (p: P) =>
     <>
       <circle cx="11" cy="11" r="6.5" />
       <path d="M16 16l4.5 4.5" />
+    </>,
+  );
+/** 主页 */
+export const IconHome = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4 10.5L12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z" />
+      <path d="M9.5 20.5v-6h5v6" />
+    </>,
+  );
+/** 浅色 */
+export const IconSun = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4" />
+    </>,
+  );
+/** 深色 */
+export const IconMoon = (p: P) => base(p, <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />);
+/** 跟随系统（一半亮一半暗） */
+export const IconContrast = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" />
+    </>,
+  );
+/** 语言 */
+export const IconGlobe = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5S9.7 5.9 12 3.5z" />
+    </>,
+  );
+/** 安全（配对、安全码） */
+export const IconShieldCheck = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z" />
+      <path d="M8.8 12.2l2.2 2.2 4.2-4.4" />
+    </>,
+  );
+/** 配对码 */
+export const IconKey = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="8" cy="15" r="4" />
+      <path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2" />
+    </>,
+  );
+/** 返回 */
+export const IconArrowLeft = (p: P) => base(p, <path d="M19 12H5M11 6l-6 6 6 6" />);
+/** 更新 */
+export const IconDownload = (p: P) => base(p, <path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14" />);
+/** 退出 */
+export const IconLogOut = (p: P) =>
+  base(p, <path d="M14 4.5h3.5A1.5 1.5 0 0 1 19 6v12a1.5 1.5 0 0 1-1.5 1.5H14M10 16.5L5.5 12 10 7.5M5.5 12H15" />);
+/** 卸载 */
+export const IconTrash = (p: P) =>
+  base(p, <path d="M4.5 7h15M10 11v6M14 11v6M6 7l1 12.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5L18 7M9 7V4.5h6V7" />);
+/** 连着的两台设备（正在控制本机） */
+export const IconLink = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1" />
+      <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
     </>,
   );
 

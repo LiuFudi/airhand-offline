@@ -21,6 +21,10 @@
 
 #[cfg(windows)]
 mod dxgi;
+#[cfg(windows)]
+mod gdi;
+#[cfg(windows)]
+mod wgc;
 // macOS 由系统画光标，用不到；Linux 只用彩色的（黑白、带掩码的是 Windows 的格式）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
@@ -30,7 +34,7 @@ mod sck;
 mod x11;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -61,6 +65,182 @@ impl GpuFrame {
     fn read_pixels(&self, _: &mut [u8]) -> Result<()> {
         match *self {}
     }
+}
+
+/// 最近一次列出的显示器拓扑。采集线程即使在复用旧订阅，也要能发现分辨率/坐标变了。
+static DISPLAYS: LazyLock<Mutex<Vec<DisplayInfo>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// 显示器拓扑每变一次就加一：采集线程看到代际变化就丢掉旧的 duplication/GDI 缓冲并重开。
+static DISPLAY_EPOCH: AtomicU64 = AtomicU64::new(1);
+/// 已经尝试过的低刷新模式，避免采集器反复重开时不断切换显示模式。
+#[cfg(windows)]
+static REFRESH_TRIES: LazyLock<Mutex<HashMap<String, u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn display_epoch() -> u64 {
+    DISPLAY_EPOCH.load(Ordering::Acquire)
+}
+
+#[cfg(windows)]
+fn expected_display_size(index: u8) -> Option<(u32, u32)> {
+    DISPLAYS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| d.index == index)
+        .map(|d| (d.width, d.height))
+}
+
+#[cfg(windows)]
+fn display_refresh_hz(index: u8) -> Option<u32> {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    use windows::core::HSTRING;
+
+    let name = format!(
+        r"\\.\{}",
+        DISPLAYS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.index == index)?
+            .name
+    );
+    let name = HSTRING::from(name);
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    unsafe { EnumDisplaySettingsW(&name, ENUM_CURRENT_SETTINGS, &mut mode).as_bool() }
+        .then_some(mode.dmDisplayFrequency)
+}
+
+/// 某些第三方 VDD 会把当前模式锁在 20Hz。采集前读取可用模式；存在同分辨率、
+/// 更高刷新率的模式时切到能满足请求帧率的最低一档，避免 DXGI/WGC 都被 20Hz
+/// 的桌面呈现节奏限制。驱动没有更高刷新率时不改设置，只记录硬件限制。
+#[cfg(windows)]
+fn ensure_capture_refresh(index: u8, requested_fps: u8) -> Option<u32> {
+    use windows::Win32::Graphics::Gdi::{
+        CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+        ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, EnumDisplaySettingsW,
+    };
+    use windows::core::HSTRING;
+
+    let display = DISPLAYS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|d| d.index == index)
+        .cloned()?;
+    let name = HSTRING::from(format!(r"\\.\{}", display.name));
+    let mut current = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    if !unsafe { EnumDisplaySettingsW(&name, ENUM_CURRENT_SETTINGS, &mut current).as_bool() } {
+        return None;
+    }
+    let current_hz = current.dmDisplayFrequency;
+    if requested_fps < 30 || current_hz == 0 || current_hz >= u32::from(requested_fps) * 3 / 4 {
+        return Some(current_hz);
+    }
+
+    let key = format!(
+        "{}:{}x{}@{}",
+        display.name, display.width, display.height, current_hz
+    );
+    {
+        let mut tried = REFRESH_TRIES.lock().unwrap();
+        if tried
+            .get(&key)
+            .is_some_and(|fps| *fps >= u32::from(requested_fps))
+        {
+            return Some(current_hz);
+        }
+        tried.insert(key.clone(), u32::from(requested_fps));
+    }
+
+    let mut modes = Vec::new();
+    for i in 0..512u32 {
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe {
+            EnumDisplaySettingsW(&name, ENUM_DISPLAY_SETTINGS_MODE(i), &mut mode).as_bool()
+        } {
+            break;
+        }
+        if mode.dmPelsWidth == display.width
+            && mode.dmPelsHeight == display.height
+            && mode.dmDisplayFrequency > current_hz
+        {
+            modes.push(mode);
+        }
+    }
+    let target = modes
+        .iter()
+        .filter(|m| m.dmDisplayFrequency >= u32::from(requested_fps))
+        .min_by_key(|m| m.dmDisplayFrequency)
+        .or_else(|| modes.iter().max_by_key(|m| m.dmDisplayFrequency));
+    let Some(target) = target else {
+        crate::diagnostics::host_event(
+            "capture_refresh_limited",
+            serde_json::json!({
+                "screen": index,
+                "display": display.name,
+                "current_hz": current_hz,
+                "requested_fps": requested_fps,
+                "reason": "no higher refresh mode at this resolution",
+            }),
+        );
+        return Some(current_hz);
+    };
+
+    let target_hz = target.dmDisplayFrequency;
+    let changed = unsafe { ChangeDisplaySettingsExW(&name, Some(target), None, CDS_TYPE(0), None) };
+    if changed == DISP_CHANGE_SUCCESSFUL {
+        crate::diagnostics::host_event(
+            "capture_refresh_adjusted",
+            serde_json::json!({
+                "screen": index,
+                "display": display.name,
+                "from_hz": current_hz,
+                "to_hz": target_hz,
+                "requested_fps": requested_fps,
+            }),
+        );
+        Some(target_hz)
+    } else {
+        crate::diagnostics::host_event(
+            "capture_refresh_adjust_failed",
+            serde_json::json!({
+                "screen": index,
+                "display": display.name,
+                "from_hz": current_hz,
+                "target_hz": target_hz,
+                "requested_fps": requested_fps,
+                "result": changed.0,
+            }),
+        );
+        Some(current_hz)
+    }
+}
+
+fn publish_displays(displays: &[DisplayInfo]) {
+    // 列不出来（分辨率切换的瞬间）时保留上一版，别让采集线程无意义地重启。
+    if displays.is_empty() {
+        return;
+    }
+    let mut current = DISPLAYS.lock().unwrap();
+    if current.as_slice() == displays {
+        return;
+    }
+    *current = displays.to_vec();
+    drop(current);
+    let epoch = DISPLAY_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    crate::diagnostics::host_event(
+        "capture_display_epoch",
+        serde_json::json!({ "epoch": epoch, "displays": displays }),
+    );
 }
 
 /// 每打开一次采集换一个编号（[`GpuFrame::source`]）：GPU 上的画面只能交给同一个设备上建的编码器
@@ -463,6 +643,8 @@ struct CaptureShared {
     key: Key,
     slot: FrameSlot,
     stop: AtomicBool,
+    backend: Mutex<&'static str>,
+    display_hz: AtomicU32,
     subs: Mutex<HashMap<u64, Want>>,
 }
 
@@ -499,6 +681,14 @@ impl Subscription {
         if let Some(w) = self.shared.subs.lock().unwrap().get_mut(&self.id) {
             w.fps = fps;
         }
+    }
+
+    /// 当前采集后端和显示器刷新率，供编码器诊断信息带回控制端。
+    pub fn diagnostics(&self) -> (&'static str, u32) {
+        (
+            *self.shared.backend.lock().unwrap(),
+            self.shared.display_hz.load(Ordering::Acquire),
+        )
     }
 }
 
@@ -541,6 +731,8 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
         key,
         slot: FrameSlot::new(),
         stop: AtomicBool::new(false),
+        backend: Mutex::new("pending"),
+        display_hz: AtomicU32::new(0),
         subs: Mutex::new(HashMap::from([(id, want)])),
     });
     hub.insert(key, Arc::downgrade(&shared));
@@ -554,6 +746,149 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
 
 /// 连续打开失败这么多次（每次间隔 250 ms）才算采集失败
 const REPORT_AFTER: u32 = 4;
+/// 打开采集后这么久还没有第一帧，说明 Desktop Duplication 抓到了一个失联的输出
+const CAPTURE_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+/// 同一时间窗内反复中断才累积；偶尔一次分辨率切换不会切走 Desktop Duplication
+const CAPTURE_INTERRUPTION_WINDOW: Duration = Duration::from_secs(10);
+/// 时间窗内中断这么多次就切到 GDI 兜底，避免采集和编码器每秒重建
+#[cfg(windows)]
+const CAPTURE_FALLBACK_AFTER: u32 = 3;
+#[cfg(windows)]
+const DESKTOP_FOLLOW_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(windows)]
+const BLACK_CHECK_INTERVAL: Duration = Duration::from_millis(200);
+/// While a secure desktop is transitioning, keep suppressing black frames and check faster.
+const SECURE_BLACK_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 采集健康状态。关键点是成功返回一个空更新（等待超时）不能把中断计数清零：
+/// VDD 驱动经常在 ACCESS_LOST 和 WAIT_TIMEOUT 之间来回跳，旧逻辑因此永远不会触发 GDI 兜底。
+#[derive(Debug)]
+struct CaptureHealth {
+    opened_at: Instant,
+    framed: bool,
+    interruptions: u32,
+    last_interruption: Option<Instant>,
+}
+
+impl CaptureHealth {
+    fn new(now: Instant) -> Self {
+        Self {
+            opened_at: now,
+            framed: false,
+            interruptions: 0,
+            last_interruption: None,
+        }
+    }
+
+    fn reopened(&mut self, now: Instant) {
+        self.opened_at = now;
+        self.framed = false;
+    }
+
+    /// 返回这是不是本次打开后的第一帧。
+    fn saw_frame(&mut self) -> bool {
+        let first = !self.framed;
+        self.framed = true;
+        first
+    }
+
+    fn interrupted(&mut self, now: Instant) -> u32 {
+        if self
+            .last_interruption
+            .is_some_and(|last| now.saturating_duration_since(last) >= CAPTURE_INTERRUPTION_WINDOW)
+        {
+            self.interruptions = 0;
+        }
+        self.interruptions += 1;
+        self.last_interruption = Some(now);
+        self.interruptions
+    }
+
+    fn first_frame_timeout(&self, now: Instant) -> bool {
+        !self.framed && now.saturating_duration_since(self.opened_at) >= CAPTURE_FIRST_FRAME_TIMEOUT
+    }
+
+    #[cfg(windows)]
+    fn fallback_due(&self) -> bool {
+        self.interruptions >= CAPTURE_FALLBACK_AFTER
+    }
+}
+
+/// 高分辨率第三方 VDD 有时让 Desktop Duplication 一直返回合法但全黑的帧。
+/// 只抽样 32x18 个点，避免为了判断黑屏把每一帧都读回 CPU。
+#[cfg(windows)]
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowsBackend {
+    Dxgi,
+    Wgc,
+    Gdi,
+}
+
+#[cfg(windows)]
+impl WindowsBackend {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dxgi => "dxgi",
+            Self::Wgc => "wgc",
+            Self::Gdi => "gdi",
+        }
+    }
+
+    /// Prefer the compositor path before the CPU BitBlt path when Desktop
+    /// Duplication is unstable or black on a third-party virtual display.
+    fn fallback(self) -> Self {
+        match self {
+            Self::Dxgi => Self::Wgc,
+            // WGC monitor conversion is unavailable on some Windows 10/VDD
+            // combinations. Returning to DXGI is cheaper and much faster than
+            // permanently falling back to CPU BitBlt.
+            Self::Wgc | Self::Gdi => Self::Dxgi,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn forced_backend() -> Option<WindowsBackend> {
+    std::env::var("AIRHAND_CAPTURE_BACKEND")
+        .ok()
+        .and_then(|value| match value.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => None,
+            "dxgi" => Some(WindowsBackend::Dxgi),
+            "wgc" => Some(WindowsBackend::Wgc),
+            "gdi" => Some(WindowsBackend::Gdi),
+            other => {
+                warn!(value = other, "unknown AIRHAND_CAPTURE_BACKEND; using auto");
+                None
+            }
+        })
+}
+
+fn frame_is_mostly_black(frame: &Frame) -> bool {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w < 32 || h < 18 {
+        return false;
+    }
+    let Ok(pixels) = frame.pixels() else {
+        return false;
+    };
+    let (cols, rows) = (32usize, 18usize);
+    let mut lit = 0usize;
+    for gy in 0..rows {
+        let y = gy * (h - 1) / (rows - 1);
+        for gx in 0..cols {
+            let x = gx * (w - 1) / (cols - 1);
+            let i = (y * w + x) * 4;
+            let b = pixels[i] as u32;
+            let g = pixels[i + 1] as u32;
+            let r = pixels[i + 2] as u32;
+            if r + g + b >= 24 {
+                lit += 1;
+            }
+        }
+    }
+    lit * 1000 <= cols * rows
+}
 
 fn capture_loop(shared: Arc<CaptureShared>) {
     let (index, max_short, system_cursor) = shared.key;
@@ -567,38 +902,237 @@ fn capture_loop(shared: Arc<CaptureShared>) {
         };
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    #[cfg(windows)]
+    let _ = ensure_capture_refresh(index, shared.max_fps());
     let mut pool = FramePool::default();
     let mut cap: Option<Box<dyn Capturer>> = None;
     let mut failures = 0u32;
+    #[cfg(windows)]
+    let forced = forced_backend();
+    #[cfg(windows)]
+    let mut backend = forced.unwrap_or(WindowsBackend::Dxgi);
+    let mut health = CaptureHealth::new(Instant::now());
     let mut fps = shared.max_fps();
     let mut pacer = Pacer::new(fps);
+    let mut observed_display_epoch = display_epoch();
+    #[cfg(windows)]
+    let mut expected_size = expected_display_size(index);
+    #[cfg(windows)]
+    let mut next_black_check = Instant::now();
+    #[cfg(windows)]
+    let mut black_streak = 0u32;
+    #[cfg(windows)]
+    let mut suppress_secure_black = false;
+    #[cfg(windows)]
+    let mut stale_since: Option<Instant> = None;
+    #[cfg(windows)]
+    let mut backend_retry_at: Option<Instant> = None;
+    #[cfg(windows)]
+    let mut backend_retry_delay = Duration::from_secs(2);
+    #[cfg(windows)]
+    let mut topology_changed_at: Option<Instant> = None;
+    #[cfg(windows)]
+    let mut next_desktop_check = Instant::now() + DESKTOP_FOLLOW_INTERVAL;
+    let mut low_fps_since = Instant::now();
+    let mut low_fps_frames = 0u32;
     while !shared.stop.load(Ordering::Acquire) {
-        let c = match cap.as_mut() {
-            Some(c) => c,
-            None => match open(index, shared.max_fps(), max_short, system_cursor) {
-                Ok(c) => {
-                    failures = 0;
-                    fps = shared.max_fps();
-                    pacer.set_fps(fps);
-                    cap.insert(c)
-                }
-                Err(e) => {
-                    failures += 1;
-                    if failures == 1 || failures.is_multiple_of(20) {
-                        warn!(screen = index, "can't open capture: {e:#}");
-                    }
-                    // 缺少系统权限不算采集失败：会话已经用 Notice::MissingPermissions 告诉控制端了。
-                    // 切换桌面（UAC 确认框、锁屏）时可能要重试几次才打得开，持续 1 秒以上才告诉控制端
-                    let permission = super::missing_permission(&e);
-                    if permission || failures >= REPORT_AFTER {
-                        shared
-                            .slot
-                            .set_error((!permission).then(|| wire_detail(&e)));
-                    }
-                    std::thread::sleep(Duration::from_millis(250));
+        let epoch = display_epoch();
+        if epoch != observed_display_epoch {
+            observed_display_epoch = epoch;
+            cap = None;
+            pool = FramePool::default();
+            health.reopened(Instant::now());
+            #[cfg(windows)]
+            {
+                expected_size = expected_display_size(index);
+                topology_changed_at = Some(Instant::now());
+                backend = forced.unwrap_or(WindowsBackend::Dxgi);
+                backend_retry_at = None;
+            }
+            crate::diagnostics::host_event(
+                "capture_display_reopen",
+                serde_json::json!({ "screen": index, "epoch": epoch }),
+            );
+            info!(
+                screen = index,
+                epoch, "display layout changed; reopening capture"
+            );
+        }
+        #[cfg(windows)]
+        {
+            let now = Instant::now();
+            if now >= next_desktop_check {
+                next_desktop_check = now + DESKTOP_FOLLOW_INTERVAL;
+                let (_, changed) = crate::host::desktop::follow_changed();
+                if changed {
+                    cap = None;
+                    pool = FramePool::default();
+                    health.reopened(now);
+                    expected_size = expected_display_size(index);
+                    backend = forced.unwrap_or(WindowsBackend::Dxgi);
+                    backend_retry_at = None;
+                    black_streak = 0;
+                    suppress_secure_black = false;
+                    next_black_check = now;
+                    stale_since = None;
+                    crate::diagnostics::host_event(
+                        "capture_desktop_reopen",
+                        serde_json::json!({ "screen": index }),
+                    );
+                    info!(screen = index, "input desktop changed; reopening capture");
                     continue;
                 }
-            },
+            }
+            if let Some(changed) = topology_changed_at {
+                let stable = Duration::from_millis(800);
+                if now.saturating_duration_since(changed) < stable {
+                    std::thread::sleep(
+                        stable
+                            .saturating_sub(now.saturating_duration_since(changed))
+                            .min(Duration::from_millis(100)),
+                    );
+                    continue;
+                }
+                topology_changed_at = None;
+                crate::diagnostics::host_event(
+                    "capture_topology_stable",
+                    serde_json::json!({ "screen": index, "epoch": epoch }),
+                );
+            }
+            if forced.is_none() && backend == WindowsBackend::Gdi && backend_retry_at.is_none() {
+                backend_retry_at = Some(now + backend_retry_delay);
+            }
+            if forced.is_none()
+                && backend == WindowsBackend::Gdi
+                && backend_retry_at.is_some_and(|at| now >= at)
+            {
+                backend = WindowsBackend::Dxgi;
+                backend_retry_at = None;
+                cap = None;
+                pool = FramePool::default();
+                health = CaptureHealth::new(now);
+                stale_since = None;
+                black_streak = 0;
+                suppress_secure_black = false;
+                next_black_check = now;
+                backend_retry_delay = (backend_retry_delay * 2).min(Duration::from_secs(300));
+                crate::diagnostics::host_event(
+                    "capture_dxgi_retry",
+                    serde_json::json!({
+                        "screen": index,
+                        "next_delay_s": backend_retry_delay.as_secs(),
+                    }),
+                );
+                info!(
+                    screen = index,
+                    "retrying Desktop Duplication after GDI fallback"
+                );
+            }
+        }
+        let c = match cap.as_mut() {
+            Some(c) => c,
+            None => {
+                #[cfg(windows)]
+                let opened =
+                    open_windows(index, backend, shared.max_fps(), max_short, system_cursor);
+                #[cfg(not(windows))]
+                let opened = open(index, shared.max_fps(), max_short, system_cursor);
+                match opened {
+                    Ok(c) => {
+                        failures = 0;
+                        health.reopened(Instant::now());
+                        fps = shared.max_fps();
+                        pacer.set_fps(fps);
+                        shared.slot.set_error(None);
+                        #[cfg(windows)]
+                        {
+                            *shared.backend.lock().unwrap() = backend.label();
+                            let display_hz = display_refresh_hz(index).unwrap_or(0);
+                            shared.display_hz.store(display_hz, Ordering::Release);
+                            expected_size = expected_display_size(index);
+                            next_black_check = Instant::now();
+                            black_streak = 0;
+                            suppress_secure_black = false;
+                            stale_since = None;
+                            low_fps_since = Instant::now();
+                            low_fps_frames = 0;
+                            crate::diagnostics::host_event(
+                                "capture_opened",
+                                serde_json::json!({
+                                    "screen": index,
+                                    "backend": backend.label(),
+                                    "display_hz": display_hz,
+                                }),
+                            );
+                            if backend == WindowsBackend::Gdi {
+                                crate::diagnostics::host_event(
+                                    "capture_gdi_active",
+                                    serde_json::json!({ "screen": index }),
+                                );
+                            } else if backend == WindowsBackend::Wgc {
+                                crate::diagnostics::host_event(
+                                    "capture_wgc_active",
+                                    serde_json::json!({ "screen": index }),
+                                );
+                            }
+                        }
+                        cap.insert(c)
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        if failures == 1 || failures.is_multiple_of(20) {
+                            warn!(screen = index, "can't open capture: {e:#}");
+                        }
+                        // 缺少系统权限不算采集失败：会话已经用 Notice::MissingPermissions 告诉控制端了。
+                        // 切换桌面（UAC 确认框、锁屏）时可能要重试几次才打得开，持续 1 秒以上才告诉控制端
+                        let permission = super::missing_permission(&e);
+                        if permission || failures >= REPORT_AFTER {
+                            shared
+                                .slot
+                                .set_error((!permission).then(|| wire_detail(&e)));
+                        }
+                        #[cfg(windows)]
+                        if !permission {
+                            let count = health.interrupted(Instant::now());
+                            if forced.is_none()
+                                && (backend == WindowsBackend::Wgc || health.fallback_due())
+                            {
+                                let from = backend;
+                                backend = backend.fallback();
+                                backend_retry_at = None;
+                                crate::diagnostics::host_event(
+                                    "capture_backend_fallback",
+                                    serde_json::json!({
+                                        "screen": index,
+                                        "from": from.label(),
+                                        "to": backend.label(),
+                                        "reason": format!("{e:#}"),
+                                        "interruptions": count,
+                                    }),
+                                );
+                                if from == WindowsBackend::Dxgi {
+                                    crate::diagnostics::host_event(
+                                        "capture_wgc_fallback",
+                                        serde_json::json!({
+                                            "screen": index,
+                                            "reason": format!("{e:#}"),
+                                            "interruptions": count,
+                                        }),
+                                    );
+                                }
+                                warn!(
+                                    screen = index,
+                                    from = from.label(),
+                                    to = backend.label(),
+                                    "capture backend can't open; switching backend"
+                                );
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                }
+            }
         };
         // 按订阅者中最高的帧率节流（按画面的时间戳，见 pace）；DXGI 会在等待期间累积画面更新
         let max_fps = shared.max_fps();
@@ -616,10 +1150,209 @@ fn capture_loop(shared: Arc<CaptureShared>) {
             shared.slot.clear_drawn();
         }
         match c.next(Duration::from_millis(100), &mut pool, draw) {
-            Ok(u) => {
+            Ok(mut u) => {
+                let now = Instant::now();
+                let mut suppress_frame = false;
                 // 只有光标动了（带光标的画面）也算一帧：鼠标一动就是每秒几百次更新，也要按帧率来
                 if let Some(f) = u.frame.as_ref().or(u.drawn.as_ref()) {
                     pacer.done(f.captured);
+                    if health.saw_frame() {
+                        crate::diagnostics::host_event(
+                            "capture_first_frame",
+                            serde_json::json!({
+                                "screen": index,
+                                "width": f.width,
+                                "height": f.height,
+                                "gpu": f.gpu.is_some(),
+                            }),
+                        );
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(f) = u.frame.as_ref() {
+                    if let Some((width, height)) = expected_size
+                        && (f.width, f.height) != (width, height)
+                    {
+                        let since = *stale_since.get_or_insert(now);
+                        let stale_ms = now.saturating_duration_since(since).as_millis() as u64;
+                        let count = health.interrupted(now);
+                        crate::diagnostics::host_event(
+                            "capture_frame_size_mismatch",
+                            serde_json::json!({
+                                "screen": index,
+                                "actual_width": f.width,
+                                "actual_height": f.height,
+                                "expected_width": width,
+                                "expected_height": height,
+                                "stale_ms": stale_ms,
+                                "interruptions": count,
+                            }),
+                        );
+                        warn!(
+                            screen = index,
+                            actual_width = f.width,
+                            actual_height = f.height,
+                            expected_width = width,
+                            expected_height = height,
+                            "capture returned a stale frame size; reopening"
+                        );
+                        if backend != WindowsBackend::Gdi && stale_ms >= 2_000 {
+                            let from = backend;
+                            backend = backend.fallback();
+                            backend_retry_at = None;
+                            crate::diagnostics::host_event(
+                                "capture_backend_fallback",
+                                serde_json::json!({
+                                    "screen": index,
+                                    "from": from.label(),
+                                    "to": backend.label(),
+                                    "reason": "stale frame size persists",
+                                    "stale_ms": stale_ms,
+                                }),
+                            );
+                        }
+                        cap = None;
+                        pool = FramePool::default();
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    stale_since = None;
+                    if backend != WindowsBackend::Gdi && now >= next_black_check {
+                        if frame_is_mostly_black(f) {
+                            black_streak += 1;
+                            suppress_frame = true;
+                            let secure = crate::host::desktop::input_is_secure();
+                            crate::diagnostics::host_event(
+                                "capture_black_frame",
+                                serde_json::json!({
+                                    "screen": index,
+                                    "streak": black_streak,
+                                    "secure_desktop": secure,
+                                    "width": f.width,
+                                    "height": f.height,
+                                }),
+                            );
+                            if secure {
+                                // Keep the last real frame during the secure-desktop transition.
+                                // The flag suppresses every frame until the next probe, so a black
+                                // transition cannot leak out for up to a full 200 ms interval.
+                                suppress_secure_black = true;
+                                black_streak = 0;
+                                next_black_check = now + SECURE_BLACK_CHECK_INTERVAL;
+                            } else {
+                                suppress_secure_black = false;
+                                next_black_check = now + BLACK_CHECK_INTERVAL;
+                                if black_streak >= 2 {
+                                    let from = backend;
+                                    backend = backend.fallback();
+                                    backend_retry_at = None;
+                                    crate::diagnostics::host_event(
+                                        "capture_backend_fallback",
+                                        serde_json::json!({
+                                            "screen": index,
+                                            "from": from.label(),
+                                            "to": backend.label(),
+                                            "reason": "repeated black frames",
+                                            "black_streak": black_streak,
+                                        }),
+                                    );
+                                    if from == WindowsBackend::Dxgi {
+                                        crate::diagnostics::host_event(
+                                            "capture_wgc_fallback",
+                                            serde_json::json!({
+                                                "screen": index,
+                                                "reason": "repeated black frames",
+                                                "black_streak": black_streak,
+                                            }),
+                                        );
+                                    }
+                                    warn!(
+                                        screen = index,
+                                        from = from.label(),
+                                        to = backend.label(),
+                                        "capture keeps returning black frames; switching backend"
+                                    );
+                                    cap = None;
+                                    pool = FramePool::default();
+                                    std::thread::sleep(Duration::from_millis(50));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            suppress_secure_black = false;
+                            black_streak = 0;
+                            next_black_check = now + BLACK_CHECK_INTERVAL;
+                        }
+                    }
+                    if suppress_secure_black {
+                        suppress_frame = true;
+                    }
+                }
+                if suppress_frame {
+                    u.frame = None;
+                    u.drawn = None;
+                }
+                #[cfg(windows)]
+                {
+                    if u.frame.is_some() {
+                        low_fps_frames += 1;
+                    }
+                    let elapsed = now.saturating_duration_since(low_fps_since);
+                    if elapsed >= Duration::from_secs(5) {
+                        let requested = shared.max_fps();
+                        let observed = low_fps_frames as f64 / elapsed.as_secs_f64();
+                        if requested >= 45
+                            && low_fps_frames >= 50
+                            && observed >= 12.0
+                            && observed < requested as f64 * 0.75
+                        {
+                            crate::diagnostics::host_event(
+                                "capture_low_fps",
+                                serde_json::json!({
+                                    "screen": index,
+                                    "backend": backend.label(),
+                                    "requested_fps": requested,
+                                    "observed_fps": observed,
+                                    "action": "keep backend; fps is not a fallback signal",
+                                }),
+                            );
+                        }
+                        low_fps_since = now;
+                        low_fps_frames = 0;
+                    }
+                }
+                if health.first_frame_timeout(now) {
+                    let reason = "capture produced no frame after opening";
+                    shared.slot.set_error(Some(reason.into()));
+                    let count = health.interrupted(now);
+                    crate::diagnostics::host_event(
+                        "capture_first_frame_timeout",
+                        serde_json::json!({ "screen": index, "interruptions": count }),
+                    );
+                    warn!(screen = index, "{reason}; reopening capture");
+                    #[cfg(windows)]
+                    if backend == WindowsBackend::Wgc {
+                        backend = WindowsBackend::Dxgi;
+                        backend_retry_at = None;
+                        crate::diagnostics::host_event(
+                            "capture_backend_fallback",
+                            serde_json::json!({
+                                "screen": index,
+                                "from": "wgc",
+                                "to": "dxgi",
+                                "reason": reason,
+                                "interruptions": count,
+                            }),
+                        );
+                        warn!(
+                            screen = index,
+                            "WGC produced no frame; returning to Desktop Duplication"
+                        );
+                    }
+                    cap = None;
+                    pool = FramePool::default();
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
                 }
                 if u.frame.is_some()
                     || u.drawn.is_some()
@@ -631,8 +1364,60 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                 }
             }
             Err(e) => {
-                // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
-                info!(screen = index, "capture interrupted, reopening: {e:#}");
+                // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置，
+                // 以及虚拟显示器驱动不提供稳定的 Desktop Duplication。
+                // 注意：不能因为中间穿插一次 WAIT_TIMEOUT（空的 Ok）就把计数清零，
+                // 否则 VDD 会一直重建采集器和编码器，最终给控制端留下黑屏。
+                let now = Instant::now();
+                let count = health.interrupted(now);
+                crate::diagnostics::host_event(
+                    "capture_interrupted",
+                    serde_json::json!({
+                        "screen": index,
+                        "interruptions": count,
+                        "error": format!("{e:#}"),
+                    }),
+                );
+                #[cfg(windows)]
+                {
+                    if forced.is_none()
+                        && backend != WindowsBackend::Gdi
+                        && (backend == WindowsBackend::Wgc || health.fallback_due())
+                    {
+                        let from = backend;
+                        backend = backend.fallback();
+                        backend_retry_at = None;
+                        crate::diagnostics::host_event(
+                            "capture_backend_fallback",
+                            serde_json::json!({
+                                "screen": index,
+                                "from": from.label(),
+                                "to": backend.label(),
+                                "reason": format!("{e:#}"),
+                                "interruptions": count,
+                            }),
+                        );
+                        if from == WindowsBackend::Dxgi {
+                            crate::diagnostics::host_event(
+                                "capture_wgc_fallback",
+                                serde_json::json!({
+                                    "screen": index,
+                                    "reason": format!("{e:#}"),
+                                    "interruptions": count,
+                                }),
+                            );
+                        }
+                        warn!(
+                            screen = index,
+                            from = from.label(),
+                            to = backend.label(),
+                            "capture backend is unstable; switching backend"
+                        );
+                    }
+                }
+                if count == 1 || count.is_multiple_of(20) {
+                    info!(screen = index, "capture interrupted, reopening: {e:#}");
+                }
                 cap = None;
                 // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
                 pool = FramePool::default();
@@ -668,6 +1453,31 @@ pub(crate) fn wire_detail(e: &anyhow::Error) -> String {
     e.chain().map(part).collect::<Vec<_>>().join(": ")
 }
 
+#[cfg(windows)]
+fn open_windows(
+    index: u8,
+    backend: WindowsBackend,
+    fps: u8,
+    max_short: u16,
+    cursor: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
+    match backend {
+        WindowsBackend::Dxgi => open(index, fps, max_short, cursor),
+        WindowsBackend::Wgc => wgc::WgcCapturer::open(index)
+            .map(|c| Box::new(c) as Box<dyn Capturer>)
+            .map_err(|e| {
+                crate::diagnostics::host_event(
+                    "capture_wgc_failed",
+                    serde_json::json!({ "screen": index, "error": format!("{e:#}") }),
+                );
+                e
+            }),
+        WindowsBackend::Gdi => {
+            gdi::GdiCapturer::open(index).map(|c| Box::new(c) as Box<dyn Capturer>)
+        }
+    }
+}
+
 /// `cursor`：让系统把光标画进采集到的画面里（macOS，见模块说明）；别的平台总是 false
 #[cfg(windows)]
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
@@ -693,25 +1503,29 @@ fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<
 
 /// 列出所有显示器。
 pub fn displays() -> Vec<DisplayInfo> {
-    #[cfg(windows)]
-    {
-        super::dpi_aware(|| dxgi::displays().unwrap_or_default())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        super::x11::displays().unwrap_or_else(|e| {
-            warn!("can't list displays: {e:#}");
+    let displays = {
+        #[cfg(windows)]
+        {
+            super::dpi_aware(|| dxgi::displays().unwrap_or_default())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            super::x11::displays().unwrap_or_else(|e| {
+                warn!("can't list displays: {e:#}");
+                Vec::new()
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            super::macos::display_infos()
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
             Vec::new()
-        })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        super::macos::display_infos()
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        Vec::new()
-    }
+        }
+    };
+    publish_displays(&displays);
+    displays
 }
 
 /// 被控端运行环境需要让控制端知道的情况（例如 Linux 的 Wayland 桌面只能采集 X11 程序）。
@@ -740,7 +1554,52 @@ pub(crate) fn raise_priority() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use anyhow::Context;
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_a_frame_that_is_entirely_black() {
+        let black = Frame::from_pixels(64, 64, vec![0; 64 * 64 * 4], Instant::now());
+        assert!(frame_is_mostly_black(&black));
+
+        let mut blue = vec![0u8; 64 * 64 * 4];
+        for px in blue.chunks_exact_mut(4) {
+            px[0] = 200;
+        }
+        let blue = Frame::from_pixels(64, 64, blue, Instant::now());
+        assert!(!frame_is_mostly_black(&blue));
+    }
+
+    #[test]
+    fn capture_health_counts_vdd_interruptions_across_empty_updates() {
+        let t0 = Instant::now();
+        let mut h = CaptureHealth::new(t0);
+        assert!(!h.first_frame_timeout(t0 + Duration::from_secs(2)));
+        assert!(h.first_frame_timeout(t0 + CAPTURE_FIRST_FRAME_TIMEOUT));
+
+        // WAIT_TIMEOUT（Ok 的空更新）不会调用 interrupted，计数必须保持到下一次错误。
+        assert_eq!(h.interrupted(t0 + Duration::from_millis(100)), 1);
+        assert_eq!(h.interrupted(t0 + Duration::from_millis(500)), 2);
+        assert_eq!(h.interrupted(t0 + Duration::from_millis(900)), 3);
+        #[cfg(windows)]
+        assert!(h.fallback_due());
+
+        // 过了时间窗，偶尔一次中断重新计数，不能因为很久以前抖过就一直用 GDI。
+        assert_eq!(h.interrupted(t0 + Duration::from_secs(30)), 1);
+    }
+
+    #[test]
+    fn capture_health_resets_first_frame_state_when_reopened() {
+        let t0 = Instant::now();
+        let mut h = CaptureHealth::new(t0);
+        assert!(h.saw_frame());
+        assert!(!h.saw_frame());
+        assert!(!h.first_frame_timeout(t0 + CAPTURE_FIRST_FRAME_TIMEOUT));
+
+        h.reopened(t0 + CAPTURE_FIRST_FRAME_TIMEOUT);
+        assert!(h.first_frame_timeout(t0 + CAPTURE_FIRST_FRAME_TIMEOUT * 2));
+    }
 
     /// NV12 → BGRA：每行有填充（CoreVideo 按 64 字节对齐）时和紧密排列的结果一样；BT.709 有限范围的红、蓝
     #[test]

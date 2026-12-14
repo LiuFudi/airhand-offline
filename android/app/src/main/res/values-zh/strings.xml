@@ -41,10 +41,27 @@
     <string name="server_offline">未连接</string>
     <string name="server_connecting">正在连接服务器…</string>
     <string name="server_connected">已连接到服务器</string>
+    <string name="network_mode">网络模式</string>
+    <string name="network_relay">中转</string>
+    <string name="network_lan">局域网</string>
+    <string name="network_relay_desc">通过 Airhand 中转服务器和 6 位控制码连接</string>
+    <string name="network_lan_desc">通过局域网直接连接被控机 IP，不依赖中转服务器</string>
+    <string name="network_relay_short_desc">经中转服务器，使用 6 位控制码</string>
+    <string name="network_lan_short_desc">局域网直连，使用 IP 和认证码</string>
+    <string name="server_restore_official">恢复官方中转服务器</string>
+    <string name="server_restore_official_desc">清除旧回环地址、证书指纹和信任记录</string>
+    <string name="server_restore_official_confirm">把中转服务器恢复为 %1$s，并清除旧的回环地址和证书信任记录？</string>
+    <string name="network_mode_hint">远程页可以随时切换模式。局域网模式使用被控机认证码，默认 UDP 端口 4434。</string>
 
     <!-- 远程页 -->
     <string name="connect_title">连接到设备</string>
     <string name="connect_hint">输入对方 Airhand 上显示的 6 位控制码</string>
+    <string name="lan_connect_hint">输入被控机 IP 地址和 6 位局域网认证码</string>
+    <string name="lan_address">被控机 IP 地址</string>
+    <string name="lan_auth_code">局域网认证码</string>
+    <string name="lan_auth_hint">被控机为离线局域网访问显示的 6 位认证码</string>
+    <string name="lan_address_invalid">请输入有效 IP 地址，可附带端口</string>
+    <string name="lan_auth_invalid">局域网认证码应为 6 位数字</string>
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
@@ -53,6 +70,7 @@
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>
     <string name="copy_code">复制控制码</string>
+    <string name="copy_address">复制局域网地址</string>
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
     <string name="device_deleted">已删除</string>
@@ -113,7 +131,7 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 主页上，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
@@ -281,6 +299,42 @@
     <string name="session_waiting_host_detail">对方重新上线后会自动连接</string>
     <string name="session_ended">连接已结束</string>
     <string name="session_active">正在连接 · 点按回到远程画面</string>
+
+    <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
+    <string name="terminal">终端</string>
+    <string name="terminal_open">打开终端（不传画面）</string>
+    <string name="terminal_connect_hint">终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）</string>
+    <string name="terminal_active">终端 · 点按回到终端</string>
+    <string name="terminal_opening">正在打开终端…</string>
+    <string name="terminal_exited">终端里的程序已退出</string>
+    <string name="terminal_exited_code">终端里的程序已退出（退出码 %1$d）</string>
+    <string name="terminal_failed">打不开终端</string>
+    <string name="terminal_restart">重新打开终端</string>
+    <string name="terminal_gap">……断开期间的输出太多，有一段没有留住……</string>
+    <string name="terminal_new_shell">（原来的终端已经不在了，这是一个新的终端）</string>
+    <string name="terminal_expired">原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……</string>
+    <string name="terminal_redrawn">（显示重新开始了，之前的输出不再显示）</string>
+    <string name="terminal_font_smaller">缩小字号</string>
+    <string name="terminal_font_larger">放大字号</string>
+    <string name="terminal_font_size">字号 %1$d</string>
+    <string name="terminal_copy">复制文字</string>
+    <string name="terminal_copy_hint">选中要复制的部分，或者全部复制</string>
+    <string name="terminal_copy_all">全部复制</string>
+    <string name="terminal_copy_empty">还没有可以复制的文字</string>
+    <string name="terminal_paste">粘贴</string>
+    <string name="terminal_bottom">回到最新的输出</string>
+    <string name="terminal_minimize">返回（终端保持打开）</string>
+    <string name="terminal_close">关闭终端</string>
+    <string name="terminal_close_title">关闭终端？</string>
+    <string name="terminal_close_text">“%1$s”上终端里正在运行的程序会随之结束。</string>
+    <string name="terminal_replace_title">关闭现在的终端？</string>
+    <string name="terminal_replace_text">同一时间只能开一个终端。“%1$s”上终端里正在运行的程序会随之结束。</string>
+    <string name="terminal_help">上下滑动看前面的输出，双指捏合改字号，长按复制文字。快捷键栏上的 Ctrl、Alt 对下一个键有效（点两下锁定）。断线后自动重连，终端里的程序照常运行，重连后接着显示</string>
+    <string name="terminal_error_unavailable">对方开不了终端（%1$s）</string>
+    <string name="terminal_error_no_user">对方电脑上没有登录的用户（停在登录界面）：终端要以登录的用户的身份运行</string>
+    <string name="terminal_error_too_many">对方开的终端太多了，先关掉几个</string>
+    <string name="terminal_error_expired">要接回的终端已经不在了</string>
+    <string name="terminal_error_spawn_failed">启动 shell 失败：%1$s</string>
     <string name="disconnect_title">断开连接？</string>
     <string name="disconnect_text">断开与“%1$s”的连接。</string>
     <string name="latency_ms">延迟 %1$d ms</string>
@@ -333,6 +387,13 @@
 
     <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏、键盘鼠标不起作用，只有你看得到、操作得了 -->
     <string name="privacy_toggle">防窥模式</string>
+    <string name="privacy_display_mode">虚拟屏分辨率与刷新率</string>
+    <string name="privacy_resolution">分辨率</string>
+    <string name="privacy_refresh_rate">刷新率</string>
+    <string name="privacy_controller_resolution">按控制机（%1$d ? %2$d）</string>
+    <string name="privacy_controller_refresh">按控制机（%1$d Hz）</string>
+    <string name="privacy_controller_mode">按控制机（%1$d ? %2$d @ %3$d Hz）</string>
+    <string name="privacy_mode_hint">分辨率和刷新率分别选择；驱动不支持所选刷新率时会自动回退。</string>
     <string name="privacy_off">打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复</string>
     <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复</string>
     <string name="privacy_starting">正在打开：对方电脑正在换成虚拟显示器，要几秒钟</string>
@@ -343,6 +404,25 @@
     <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
+
+    <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
+    <string name="gamepads">手柄</string>
+    <string name="gamepad_toggle">把手柄插到对方电脑上</string>
+    <string name="gamepad_ready">这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动</string>
+    <string name="gamepad_no_driver_windows">对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand</string>
+    <string name="gamepad_no_driver_linux">对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput</string>
+    <string name="gamepad_no_permission">对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则</string>
+    <string name="gamepad_failed">对方电脑没能插上虚拟手柄（%1$s），再用手柄时会重试</string>
+    <string name="gamepad_unsupported">对方电脑不能接手柄</string>
+    <string name="gamepad_unsupported_mac">对方是 Mac：macOS 不允许插虚拟手柄</string>
+    <string name="gamepad_none">在这台设备接着的手柄上按一下按键就开始用它</string>
+    <string name="gamepad_item">%1$d. %2$s</string>
+    <string name="gamepad_no_rumble">%1$d. %2$s（不能震动）</string>
+    <string name="gamepad_refused">手柄没有发给对方：%1$s</string>
+    <string name="gamepad_tv_hint">在手柄上同时按 Select 和 Start 打开这个菜单</string>
+    <string name="gamepad_screen">屏幕上的手柄（游戏按键）</string>
+    <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：菜单 → 键盘与输入里的“手柄”关着</string>
+    <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
     <string name="game_show">在画面上显示</string>
@@ -365,6 +445,8 @@
     <string name="game_tpl_skills_desc">Q W E R、D F、物品 1–4、B、空格；点画面就是点击</string>
     <string name="game_tpl_arrows">方向键（横版 / 模拟器）</string>
     <string name="game_tpl_arrows_desc">方向键摇杆、Z X C、空格、回车、Esc</string>
+    <string name="game_tpl_gamepad">手柄（Xbox）</string>
+    <string name="game_tpl_gamepad_desc">画面上的 Xbox 360 手柄：左右摇杆、方向键、A B X Y、LB RB LT RT、Back、Start；对方电脑要能接手柄</string>
     <string name="game_tpl_blank">空白</string>
     <string name="game_tpl_blank_desc">自己添加按钮</string>
     <string name="game_add">添加</string>
@@ -393,6 +475,10 @@
     <string name="game_sprint_none">不加</string>
     <string name="game_floating">从按下的地方开始</string>
     <string name="game_floating_desc">拇指不用正好落在摇杆中间</string>
+    <string name="game_pad_dpad">手柄方向键</string>
+    <string name="game_pad_left_stick">手柄左摇杆</string>
+    <string name="game_pad_right_stick">手柄右摇杆</string>
+    <string name="game_pad_note">手柄的按钮、摇杆发给对方电脑上的虚拟 Xbox 360 手柄（和这里接着的手柄一样），对方要能接手柄（Windows 要装 usbip-win2）</string>
     <string name="game_opacity">不透明度</string>
     <string name="game_look_speed">转视角灵敏度</string>
     <string name="game_look_speed_desc">空白处拖动、能转视角的按钮都按这个</string>
@@ -410,6 +496,7 @@
     <string name="game_group_nav">方向和编辑</string>
     <string name="game_group_symbols">符号</string>
     <string name="game_group_numpad">小键盘</string>
+    <string name="game_group_pad">手柄（Xbox）</string>
     <string name="game_mouse_left">左键</string>
     <string name="game_mouse_right">右键</string>
     <string name="game_mouse_middle">中键</string>
@@ -426,9 +513,18 @@
     <string name="game_tip_look_desc">游戏隐藏了光标时转视角，否则照常操作</string>
     <string name="game_tip_aim">按住开火键拖动</string>
     <string name="game_tip_aim_desc">一边开火一边瞄准</string>
+    <string name="game_tip_pad">手柄按钮</string>
+    <string name="game_tip_pad_desc">A B X Y、摇杆、方向键：画面上的 Xbox 手柄，插在对方电脑上</string>
     <string name="game_tip_edit">菜单 → 游戏按键 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
 
     <!-- 快捷键 -->
+    <string name="shortcut_add">添加快捷键</string>
+    <string name="shortcut_edit">编辑</string>
+    <string name="shortcut_name">名称</string>
+    <string name="shortcut_pick">选择按键</string>
+    <string name="shortcut_move_up">上移</string>
+    <string name="shortcut_move_down">下移</string>
+    <string name="shortcut_done">完成</string>
     <string name="combo_ctrl_alt_del">Ctrl + Alt + Del</string>
     <string name="combo_alt_tab">Alt + Tab 切换窗口</string>
     <string name="combo_win">Win 开始菜单</string>
@@ -523,11 +619,12 @@
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
-    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页</string>
+    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方 Airhand 的主页上，手机在对方 Airhand 的“共享本机”页</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
+    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>
     <string name="problem_kicked">对方断开了你的连接</string>

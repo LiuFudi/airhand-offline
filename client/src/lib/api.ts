@@ -16,6 +16,7 @@ import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { ThemePref } from "./theme";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -99,6 +100,8 @@ export type Problem =
   | { kind: "pairingUnavailable" }
   /** 与对方的会话版本不兼容：peer 比 ours 大要更新本机，否则对方更新 */
   | { kind: "peerIncompatible"; peer: number; ours: number }
+  /** 要开远程终端，对方不提供（手机，或者对方关掉了"允许远程终端"）：不自动重连 */
+  | { kind: "terminalUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -143,6 +146,113 @@ export interface AppInfo {
   lang: Lang;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
+}
+
+/** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
+export interface ServerConfig {
+  /** 现在用的服务器地址 host:port */
+  server: string;
+  /** 固定的证书指纹（64 位小写十六进制）；"" = 不固定，第一次连接时记住服务器的证书 */
+  fingerprint: string;
+  /** 没有固定指纹时，第一次连上这个服务器时记住的证书指纹（还没连上过时为 null） */
+  remembered: string | null;
+  /** 编译进程序的地址和指纹（恢复默认用） */
+  defaultServer: string;
+  defaultFingerprint: string;
+}
+
+/** 正在控制本机的一个控制端（Rust 的 status::ControllerView） */
+export interface HostController {
+  id: number;
+  /** 对方自己报的设备名，空的是不知道 */
+  name: string;
+  /** 服务器看到的 IP */
+  ip: string;
+  /** 安全码（端到端握手之后才有）：对方显示的是同一个 */
+  safety: string | null;
+  /** 开的是远程终端（不看画面） */
+  terminal: boolean;
+}
+
+/** 离线局域网被控端监听状态。 */
+export interface LanState {
+  listening: boolean;
+  port: number;
+  /** 已经带端口的本机候选地址。 */
+  addresses: string[];
+}
+
+/**
+ * 主窗口里"本机"显示的（桌面版，与 Rust 的 status::HostView 对应）：本机的控制码、配对码、谁在控制本机，
+ * 还有设置里本机的选项。某一项是 null 表示这里没有这一项（那个系统没有、还不知道），不显示
+ */
+export interface HostState {
+  /** 本机有被控端（调试构建只当控制端时没有） */
+  available: boolean;
+  /** Windows 安装版：系统服务里的被控端没在运行 / 正在启动 / 在屏幕前的另一个用户那里运行（这时下面的状态没有意义） */
+  runtime: "running" | "stopped" | "starting" | "elsewhere";
+  server: ServerState;
+  /** 控制码（6 位数字，连上服务器时才有） */
+  code: string | null;
+  /** 离线局域网监听状态，与中转服务器是否连接无关。 */
+  lan: LanState;
+  pairing: string | null;
+  /** 有人多次输错配对码，配对暂停了：换一个配对码才恢复 */
+  pairingLocked: boolean;
+  /** 配对过的控制端有几个 */
+  paired: number;
+  controllers: HostController[];
+  /** 开机 / 登录时自动启动。note（macOS）：notInstalled = 先拖进"应用程序"文件夹，needsApproval = 要在系统设置里允许 */
+  autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
+  lockOnEnd: boolean | null;
+  remoteTerminal: boolean | null;
+  /** macOS：不自动睡眠 */
+  preventSleep: boolean | null;
+  /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
+  pauseAwdl: { on: boolean; busy: boolean; paused: boolean; problem: "missing" | "outdated" | "failed" | null } | null;
+  /** macOS：还没授予的权限（都授予了时为 null） */
+  permissions: { screen: boolean; input: boolean } | null;
+  /** Windows：被标记成了 Windows To Go，用不了硬件编码 */
+  windowsToGo: boolean;
+  /** Windows：仅为当前用户安装（不能控制锁屏和 UAC） */
+  userInstall: boolean;
+  /** macOS：可以在设置里卸载 */
+  canUninstall: boolean;
+}
+
+/** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
+export type HostAction =
+  | { cmd: "kickAll" }
+  | { cmd: "newCode" }
+  | { cmd: "newPairing" }
+  | { cmd: "forgetPaired" }
+  | { cmd: "setLockOnEnd"; on: boolean }
+  | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setPreventSleep"; on: boolean }
+  | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "startService" }
+  | { cmd: "setPauseAwdl"; on: boolean }
+  | { cmd: "repairAwdl" }
+  | { cmd: "openPermission"; pane: "screen" | "input" }
+  | { cmd: "uninstall" }
+  | { cmd: "quit" };
+
+/** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
+export interface LocalHost {
+  state(): Promise<HostState>;
+  /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
+  onChanged(cb: (s: HostState) => void): () => void;
+  run(action: HostAction): Promise<void>;
+}
+
+/** 桌面版：在控制台里改中转服务器的设置（网页版的服务器由部署时的环境变量决定，不能在页面里改） */
+export interface ServerSettings {
+  get(): Promise<ServerConfig>;
+  /**
+   * 保存（写进 config.toml），本机的被控端和控制台马上用新的设置重新连接：和控制台之间的连接会断开一下，
+   * 会话自己重试。返回换好之后的设置
+   */
+  set(server: string, fingerprint: string): Promise<ServerConfig>;
 }
 
 /** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
@@ -197,7 +307,7 @@ export interface Updates {
 
 /** "我的设备"里的一台：连接过的电脑（与 Rust 端 devices::Device 对应，保存在 config.toml 的 [[device]] 里） */
 export interface SavedDevice {
-  /** 6 位控制码 */
+  /** 6 位在线控制码，或者离线局域网的 IP 地址（可带端口） */
   code: string;
   /** 用户起的名字，null 表示用对方的设备名 */
   alias: string | null;
@@ -216,6 +326,8 @@ export interface SavedDevice {
   swapCtrlCommand?: boolean;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
+  /** 离线局域网连接用过的 6 位认证码；在线设备为 null */
+  authCode: string | null;
 }
 
 /**
@@ -255,7 +367,21 @@ export interface ConnectOptions {
   view?: StreamView[];
   /** 开始时要不要防窥模式：重连时带上现在的开关，对方的屏幕不会在重连的间隙里露出来；不带是不要 */
   privacy?: boolean;
+  /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
+  terminal?: boolean;
 }
+
+/** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
+export interface TermSize {
+  cols: number;
+  rows: number;
+}
+
+/**
+ * 终端开不了的原因（airhand_proto::terminal::TermError）：unavailable = 对方开不了终端，noUser = 对方电脑没有人登录，
+ * tooMany = 开的终端太多了，expired = 要接回的终端已经不在了，spawnFailed = 启动 shell 失败
+ */
+export type TermError = "unavailable" | "noUser" | "tooMany" | "expired" | "spawnFailed";
 
 /**
  * 剪贴板里的文件的一项（airhand_proto::files::FileEntry）：公告里 path 只有一段（名称），列表里是相对被列的目录的几段。
@@ -288,9 +414,20 @@ export type Platform = "windows" | "mac" | "linux" | "android" | "ios";
 
 /**
  * 被控端能不能接本机的麦克风（airhand_proto::session::MicState）：unsupported = 那个平台还不支持；
- * noDevice = 打开转发时可安装驱动，steamMissing = 需要先安装 Steam，preparing = 正在准备设备，setupFailed = 驱动未就绪。
+ * noDriver = Windows 缺驱动 usbip-win2，preparing = 正在准备设备。
+ * 用 Steam Streaming Microphone 的旧版本 Windows 被控端还会发：noDevice = 打开转发时可安装驱动，
+ * steamMissing = 需要先安装 Steam，setupFailed = 驱动未就绪。
  */
-export type MicState = "unsupported" | "noDevice" | "ready" | "busy" | "failed" | "steamMissing" | "preparing" | "setupFailed";
+export type MicState =
+  | "unsupported"
+  | "noDevice"
+  | "ready"
+  | "busy"
+  | "failed"
+  | "steamMissing"
+  | "preparing"
+  | "setupFailed"
+  | "noDriver";
 
 /**
  * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方没装虚拟显示器驱动（或不是为所有用户安装的），
@@ -298,6 +435,25 @@ export type MicState = "unsupported" | "noDevice" | "ready" | "busy" | "failed" 
  * failed = 刚才没能打开（已恢复原样）。
  */
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+
+/** 防窥虚拟显示器的分辨率与刷新率（airhand_proto::session::PrivacyScreen）。 */
+export interface PrivacyScreen {
+  width: number;
+  height: number;
+  hz: number;
+}
+
+/** A display attached to the controller; native values avoid DPI/refresh estimation errors. */
+export interface ControllerDisplay extends PrivacyScreen {
+  primary: boolean;
+}
+
+/**
+ * 被控端能不能接本机的手柄（airhand_proto::session::GamepadSupport）：unsupported = 那个平台不支持（macOS），
+ * noDriver = 缺驱动（Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput），noPermission = Linux 上不能用 /dev/uinput，
+ * failed = 插不上（下次用手柄时再试）。
+ */
+export type GamepadSupport = "unsupported" | "noDriver" | "noPermission" | "ready" | "failed";
 
 /** 系统操作（手机的导航键等），与 airhand_proto::session::SystemAction 对应 */
 export type SystemAction =
@@ -357,10 +513,25 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
+  /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
+  | { type: "gamepad"; state: GamepadSupport; detail: string | null }
+  /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
+  | { type: "rumble"; pad: number; large: number; small: number }
   /** 被控端复制了文件（只有网页版会收到；桌面版直接放进本机剪贴板）：要内容时用 remoteList / remoteRead 取 */
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  /**
+   * 终端开好了 / 接回来了（resumed）：token 是断线重连之后接回它用的，offset 是接下来的输出从第几个字节开始
+   * （接回来的比要的晚：中间丢了一段）
+   */
+  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean }
+  /** 终端的输出（解好的文字）。bytes：这些文字是几个字节，显示了就加到收到的位置上（确认、接回终端用） */
+  | { type: "terminalOutput"; term: number; data: string; bytes: number }
+  /** 终端里的程序退出了（输出都已经来了） */
+  | { type: "terminalExited"; term: number; code: number | null }
+  /** 终端开不了、接不回来 */
+  | { type: "terminalFailed"; term: number; error: TermError; detail: string | null }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -380,7 +551,24 @@ export type InputEvent =
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
   | { type: "system"; action: SystemAction }
-  | { type: "releaseAll" };
+  | { type: "releaseAll" }
+  /**
+   * 第 pad 个手柄现在的样子（同 XInput 的 XINPUT_GAMEPAD）：buttons 是 XInput 的位，扳机 0-255，摇杆 -32768..32767、
+   * Y 向上为正。是 0 的可以不写。只发给说了能接手柄的被控端（见 gamepad.ts）
+   */
+  | {
+      type: "gamepad";
+      pad: number;
+      buttons?: number;
+      leftTrigger?: number;
+      rightTrigger?: number;
+      leftX?: number;
+      leftY?: number;
+      rightX?: number;
+      rightY?: number;
+    }
+  /** 第 pad 个手柄拔掉了：被控端拔掉对应的虚拟手柄 */
+  | { type: "gamepadRemoved"; pad: number };
 
 /** 对会话的操作，与 airhand_link::controller::Command 对应（JSON 以 cmd 区分） */
 export type Command =
@@ -398,6 +586,8 @@ export type Command =
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
   | { cmd: "privacy"; sid: number; on: boolean }
+  /** 选择防窥虚拟显示器的分辨率和刷新率；打开防窥前使用，防窥中修改会立即调整虚拟屏 */
+  | { cmd: "privacyScreen"; sid: number; screen: PrivacyScreen }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */
@@ -406,7 +596,16 @@ export type Command =
   | { cmd: "clipboardCleared"; sid: number }
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */
   | { cmd: "ack"; sid: number; seq: number; stream?: number }
-  | { cmd: "disconnect"; sid: number };
+  | { cmd: "disconnect"; sid: number }
+  /** 开一个终端（终端会话里，term 由这边分配：不叫 id，控制台的命令里 id 是请求的编号）；带着 resume 是接回断线前的那个（token 和收到了哪里） */
+  | { cmd: "terminalOpen"; sid: number; term: number; size: TermSize; resume?: { token: string; offset: number } }
+  /** 终端的输入（键盘、粘贴） */
+  | { cmd: "terminalInput"; sid: number; term: number; data: string }
+  | { cmd: "terminalResize"; sid: number; term: number; size: TermSize }
+  /** 显示了到 offset 为止的输出（累积） */
+  | { cmd: "terminalAck"; sid: number; term: number; offset: number }
+  /** 关掉终端（结束里面的程序） */
+  | { cmd: "terminalClose"; sid: number; term: number };
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
@@ -429,14 +628,15 @@ export interface Backend {
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView;
   /**
    * 连接。`opts`：重连凭证、记下的对方公钥、配对码、开始时的画质和声音（见 ConnectOptions）；
-   * `view`：画面和声音交给它；`onEvent`：会话事件；`clipboard`：开始时是否同步剪贴板
+   * `view`：画面和声音交给它（终端会话没有）；`onEvent`：会话事件；`clipboard`：开始时是否同步剪贴板
    */
   connect(
     code: string,
     opts: ConnectOptions,
-    view: MediaView,
+    view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
+    mode?: "online" | "offline",
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
@@ -444,14 +644,16 @@ export interface Backend {
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
-  /** 切换到被控端（只有桌面版） */
-  switchToHost(): Promise<void>;
   /** 切换界面语言（桌面版同时作用于托盘菜单） */
   setLanguage(lang: Lang): Promise<void>;
+  /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
+  setTheme(theme: ThemePref): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
   setWindowFullscreen(on: boolean): Promise<void>;
+  /** Displays attached to the controller; desktop reads native Windows display modes. */
+  readonly controllerDisplays?: () => Promise<ControllerDisplay[]>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;
   /**
@@ -491,6 +693,10 @@ export interface Backend {
   readonly frame: WindowFrame | null;
   /** 自动更新（只有桌面版；网页控制台随 Docker 镜像更新） */
   readonly updates?: Updates;
+  /** 改中转服务器的设置（只有桌面版） */
+  readonly serverSettings?: ServerSettings;
+  /** 本机的被控端（只有桌面版；网页版的控制端不能被控制） */
+  readonly host?: LocalHost;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */
@@ -502,7 +708,7 @@ export interface WindowFrame {
   onResized(cb: () => void): () => void;
   /** 请求关闭：和点系统的关闭按钮、Alt+F4 一样，先经过 onCloseRequested */
   close(): Promise<void>;
-  /** 直接关闭，不再询问（关闭控制台 = 回到被控端模式） */
+  /** 直接关闭，不再询问（关闭控制台 = 断开所有会话；本机的被控端不受影响） */
   destroy(): Promise<void>;
   /** 用户要关闭窗口：回调返回 false 时先不关（界面询问之后再调用 destroy）。返回取消订阅的函数 */
   onCloseRequested(cb: () => boolean): () => void;

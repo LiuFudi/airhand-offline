@@ -17,6 +17,7 @@
 // * 画面增强（可选）：要放大时在 Worker 里用显卡放大、锐化，canvas 就是显示的大小（见 enhance.ts）；
 // * 只有当前正在查看的会话播放声音，其余会话通知被控端停止采集声音；
 // * 本机麦克风（可选，默认关）：也只发给当前正在查看的会话，被控端放进它的虚拟麦克风（见 mic.ts）；
+// * 本机的手柄（对方说了能接时，默认开）：只交给正在操作的会话，对方插成虚拟的 Xbox 360 手柄，游戏让它震动时这里跟着震（见 gamepad.ts）；
 // * 防窥模式（可选，默认关，装了虚拟显示器驱动的 Windows、允许了辅助功能的 macOS 被控端）：对方的显示器黑屏、键盘鼠标
 //   不起作用（Windows 的画面换成一块虚拟显示器）。开关跟着这个标签走：断线重连时在连接选项里带上，对方一直保持防窥；
 // * 音画同步（可选）：按采集时间把画面推迟到与声音对齐后再解码显示，见 avsync.ts（也在 Worker 里）。
@@ -35,7 +36,9 @@ import {
   type SessionEvent,
   type MicState,
   type Platform,
+  type PrivacyScreen,
   type PrivacyState,
+  type GamepadSupport,
   type StreamView,
   type SystemAction,
   type FileEntry,
@@ -47,6 +50,7 @@ import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput } from "./input";
+import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
@@ -114,9 +118,12 @@ type TipKind = "awdl" | "windowsToGo";
 
 let nextId = 1;
 
-export class RemoteSession {
+export class RemoteSession implements GamepadTarget {
+  /** 桌面会话（和终端会话一起放在标签里，见 store.ts 的 Session） */
+  readonly kind = "desktop" as const;
   readonly id = `s${nextId++}`;
   readonly code: string;
+  readonly networkMode: "online" | "offline";
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
   readonly screen: HTMLDivElement;
 
@@ -173,6 +180,14 @@ export class RemoteSession {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  /** 防窥虚拟屏模式：控制机检测结果或用户选择的预设。重连后会再发给被控端。 */
+  privacyScreen: PrivacyScreen | null = null;
+  /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
+  gamepadState: GamepadSupport | null = null;
+  /** 对方插不上虚拟手柄的原因（英文技术信息） */
+  gamepadDetail: string | null = null;
+  /** 把本机的手柄插到对方电脑上（用户开关，默认开；实际只在正在操作的会话上） */
+  gamepadEnabled = true;
   /** 对方复制的文件（网页版：等用户点下载，见 files.ts）；没有时为 null */
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
@@ -243,6 +258,10 @@ export class RemoteSession {
   private micOn = false;
   /** 在采集本机的麦克风（打开中也算） */
   private micCapturing = false;
+  /** 本机的手柄现在交给这个会话（GamepadHub 认它） */
+  private gamepadClaimed = false;
+  /** 这次连接里已经提示过对方接不了手柄 */
+  private gamepadTold = false;
   /** 音画同步是否生效 */
   private syncOn = false;
 
@@ -280,8 +299,8 @@ export class RemoteSession {
   private cursorVisible = true;
   /** 被控端的光标已经画在画面里了（软件光标）：鼠标照常用绝对坐标，本地光标显不显示看设置（store 的 localCursor） */
   private cursorInFrame = false;
-  /** 每个画面（主窗口的、弹出窗口的）现在的 CSS cursor */
-  private cursorCss = new WeakMap<object, string>();
+  /** 每个画面（主窗口的、弹出窗口的）上的 DOM 光标覆盖层 */
+  private cursorSurfaces = new WeakMap<HTMLElement, CursorSurface>();
 
   /**
    * `saved`：我的设备里记着的这台电脑。带着上次的重连凭证连，对方不在线时等它上线（见 [`open`]），
@@ -292,8 +311,10 @@ export class RemoteSession {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
+    networkMode: "online" | "offline" = "online",
   ) {
     this.code = code;
+    this.networkMode = networkMode;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
     if (saved) {
@@ -342,6 +363,7 @@ export class RemoteSession {
    * 几个画面的鼠标模式是同一个：在哪个画面上换了（快捷键），别的也跟着换
    */
   private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
+    this.cursorSurface(screen);
     const input = new RemoteInput(
       screen,
       () => this.sid !== null && !this.disposed,
@@ -356,6 +378,10 @@ export class RemoteSession {
       this.emit();
     };
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
+    input.onReleaseAll = () => {
+      if (this.gamepadClaimed) gamepads.resync(this);
+    };
     input.onMouseMode = (mode) => {
       for (const other of this.inputs) if (other !== input && other.mode !== mode) other.setMode(mode, false);
       this.pushSettings();
@@ -416,6 +442,11 @@ export class RemoteSession {
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    // 手柄也是：对方说了能接才发
+    this.gamepadState = null;
+    this.gamepadDetail = null;
+    this.gamepadTold = false;
+    this.syncGamepads();
     this.attemptAt = performance.now();
     let info;
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
@@ -440,6 +471,7 @@ export class RemoteSession {
         this.view,
         onEvent,
         this.clipboardSync,
+        this.networkMode,
       );
     } catch (e) {
       // A Closed event already decided whether to retry. An old failure must
@@ -528,6 +560,7 @@ export class RemoteSession {
     this.sid = null;
     this.syncAudio();
     this.syncMic();
+    this.syncGamepads();
     this.closedReason = reason;
     clearTimeout(this.retryTimer);
     const kind = reason?.kind;
@@ -609,6 +642,7 @@ export class RemoteSession {
     this.state = "closed";
     this.audio.disable();
     this.syncMic();
+    this.syncGamepads();
     this.detach();
     for (const name of [...this.popouts.keys()]) this.dropPopout(name);
     for (const p of this.opening.values()) p.close();
@@ -676,7 +710,24 @@ export class RemoteSession {
         this.privacyDetail = ev.detail;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        // 重连时握手只带旧的 bool；连上后把新版的分辨率/刷新率补发过去，避免先按被控端旧配置启动。
+        if (this.privacyWanted) this.sendPrivacyScreen();
         break;
+      case "gamepad": {
+        const could = this.gamepadSendable;
+        this.gamepadState = ev.state;
+        this.gamepadDetail = ev.detail;
+        // 刚能接（例如对方刚装好驱动）：把手柄现在的样子完整地发一遍，之前没发出去的也在里面
+        if (!could && this.gamepadSendable) {
+          if (this.notice?.kind === "gamepadUnavailable") this.notice = null;
+          if (this.gamepadClaimed) gamepads.resync(this);
+        }
+        this.syncGamepads();
+        break;
+      }
+      case "rumble":
+        gamepads.rumble(this, ev.pad, ev.large, ev.small);
+        return;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
@@ -726,6 +777,7 @@ export class RemoteSession {
           this.sid = null;
           this.syncAudio();
           this.syncMic();
+          this.syncGamepads();
           this.closedReason = ev.reason;
           // 对方换了控制码 / 断开了所有控制端：凭证作废了（断开所有控制端时对方换了密钥），
           // 之后手动重连就是普通的连接请求
@@ -804,30 +856,29 @@ export class RemoteSession {
     this.applyCursor();
   }
 
-  /** 按每个画面（主窗口的、弹出窗口的）的显示比例缩放远端光标，生成它们的 CSS cursor */
-  private applyCursor() {
-    this.setCursor(this.screen, this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)));
+  /** 按每个画面的显示比例缩放远端光标，更新 DOM 覆盖层 */
+  private applyCursor(force = false) {
+    this.setCursor(this.screen, this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)), force);
     for (const d of this.popouts.values()) {
       const i = this.canvasHome.indexOf(d.popout);
-      this.setCursor(d.popout.screen, this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))));
+      this.setCursor(d.popout.screen, this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))), force);
     }
   }
 
-  /** 一个画面上的本机指针：`input` 是这个画面上的鼠标，`scaleOf` 量出对方的一个物理像素在这里是几个 CSS 像素 */
-  private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+  private cursorFor(input: RemoteInput, scaleOf: () => number): CursorRender {
     // 游戏模式：光标在画面里（对方画的），本机指针锁定着不显示；没锁定时显示一个普通的指针，好去点画面、点工具栏
-    if (input.mode === "game") return input.relative ? "none" : "default";
+    if (input.mode === "game") return { native: input.relative ? "none" : "default" };
     // 发相对移动时本机指针的位置没有意义，不显示；用户按 Esc 解除了锁定、桌面模式下对方隐藏了光标，就显示一个普通的指针
-    if (!this.cursorVisible || input.relative) return input.relative ? "none" : "default";
+    if (!this.cursorVisible || input.relative) return { native: input.relative ? "none" : "default" };
     // 画面里已经有光标了（例如对方正在拖动、缩放窗口）：默认照样显示本机的（跟手）；设置里关掉了就只看画面里的，不会有两个
-    if (this.cursorInFrame && !store.get().localCursor) return "none";
+    if (this.cursorInFrame && !store.get().localCursor) return { native: "none" };
     const c = this.cursorRaw;
-    if (!c) return "default";
+    if (!c) return { native: "default" };
     // 远端物理像素 → 本地 CSS 像素；限制在 Chromium 支持的 128px 以内
     const scale = Math.min(Math.max(scaleOf(), 0.35), 2, 128 / Math.max(c.w, c.h));
     // 这个形状按差不多的比例生成过（动画光标循环回来、几个窗口里差不多大）：直接用，不再生成一次 PNG
     const made = c.made?.find((m) => Math.abs(scale - m.scale) < 0.02);
-    if (made) return made.css;
+    if (made) return { native: "none", art: made.art };
     const src = new OffscreenCanvas(c.w, c.h);
     src.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.w, c.h), 0, 0);
     const w = Math.max(1, Math.round(c.w * scale));
@@ -840,9 +891,9 @@ export class RemoteSession {
     octx.drawImage(src, 0, 0, w, h);
     const hx = Math.min(w - 1, Math.round(c.hx * scale));
     const hy = Math.min(h - 1, Math.round(c.hy * scale));
-    const css = `url(${out.toDataURL("image/png")}) ${hx} ${hy}, default`;
-    c.made = [{ scale, css }, ...(c.made ?? [])].slice(0, MADE_CURSORS);
-    return css;
+    const art: CursorArt = { image: out.toDataURL("image/png"), width: w, height: h, hotX: hx, hotY: hy };
+    c.made = [{ scale, art }, ...(c.made ?? [])].slice(0, MADE_CURSORS);
+    return { native: "none", art };
   }
 
   /**
@@ -857,10 +908,63 @@ export class RemoteSession {
     return cssWidth / srcWidth;
   }
 
-  private setCursor(screen: HTMLElement, css: string) {
-    if (this.cursorCss.get(screen) === css) return;
-    this.cursorCss.set(screen, css);
-    screen.style.cursor = css;
+  private cursorSurface(screen: HTMLElement): CursorSurface {
+    const known = this.cursorSurfaces.get(screen);
+    if (known) return known;
+    const doc = screen.ownerDocument ?? document;
+    const element = doc.createElement("div");
+    element.className = "remote-cursor";
+    element.setAttribute("aria-hidden", "true");
+    element.style.display = "none";
+    const surface: CursorSurface = { screen, element, render: null, client: null, pos: null, native: null };
+    this.cursorSurfaces.set(screen, surface);
+    const move = (e: PointerEvent) => this.moveCursor(surface, e.clientX, e.clientY);
+    screen.addEventListener("pointermove", move, { passive: true });
+    screen.addEventListener("pointerdown", move, { passive: true });
+    screen.addEventListener("pointerenter", move, { passive: true });
+    screen.addEventListener("pointerleave", () => {
+      surface.client = null;
+      surface.pos = null;
+      this.paintCursor(surface);
+    }, { passive: true });
+    screen.appendChild(element);
+    return surface;
+  }
+
+  private moveCursor(surface: CursorSurface, x: number, y: number) {
+    surface.client = { x, y };
+    this.refreshCursorPosition(surface);
+  }
+
+  private refreshCursorPosition(surface: CursorSurface) {
+    const r = surface.screen.getBoundingClientRect();
+    surface.pos = surface.client ? { x: surface.client.x - r.left, y: surface.client.y - r.top } : null;
+    this.paintCursor(surface);
+  }
+
+  private paintCursor(surface: CursorSurface) {
+    const art = surface.render?.art;
+    if (!art || !surface.pos) {
+      surface.element.style.display = "none";
+      return;
+    }
+    const e = surface.element.style;
+    e.display = "block";
+    e.width = `${art.width}px`;
+    e.height = `${art.height}px`;
+    e.backgroundImage = `url(${art.image})`;
+    e.transform = `translate3d(${surface.pos.x - art.hotX}px, ${surface.pos.y - art.hotY}px, 0)`;
+  }
+
+  private setCursor(screen: HTMLElement, render: CursorRender, force = false) {
+    const surface = this.cursorSurface(screen);
+    surface.render = render;
+    if (force || surface.native !== render.native) {
+      surface.native = render.native;
+      screen.style.cursor = render.native;
+    }
+    if (force) this.refreshCursorPosition(surface);
+    else this.paintCursor(surface);
   }
 
   // ───────────────────────── 布局 ─────────────────────────
@@ -914,6 +1018,7 @@ export class RemoteSession {
   /** 画面增强的设置（store 的 enhance）变了 */
   refreshLayout() {
     this.layout();
+    this.applyCursor(true);
   }
 
   /** 本地光标的设置（store 的 localCursor）变了 */
@@ -1233,6 +1338,52 @@ export class RemoteSession {
     this.foreground = v;
     this.syncAudio();
     this.syncMic();
+    this.syncGamepads();
+  }
+
+  /** 把本机的手柄插到对方电脑上（开关）。关掉时对方拔掉它们，打开时重新发一遍手柄现在的样子 */
+  setGamepadEnabled(v: boolean) {
+    if (this.gamepadEnabled === v) return;
+    this.gamepadEnabled = v;
+    if (!v && this.gamepadState !== null) {
+      this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
+    }
+    if (v && this.gamepadClaimed) gamepads.resync(this);
+    this.emit();
+  }
+
+  /** 本机的手柄发得过去：开关打开着，对方能接（插不上的也发：对方在用到时再试） */
+  get gamepadSendable(): boolean {
+    return this.gamepadEnabled && (this.gamepadState === "ready" || this.gamepadState === "failed");
+  }
+
+  /**
+   * 手柄：正在查看、画面可以操作、连着、对方说了它能不能接时，本机的手柄交给这个会话（接不了的也要：按下按钮时说一声为什么）。
+   * 不再交给它时，GamepadHub 先让对方把按着的手柄放回原位
+   */
+  private syncGamepads() {
+    const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    if (want === this.gamepadClaimed) return;
+    this.gamepadClaimed = want;
+    if (want) gamepads.claim(this);
+    else gamepads.release(this);
+  }
+
+  /** 本机手柄的输入（GamepadHub 只在这个会话是正在操作的那个时交过来） */
+  gamepadInput(events: InputEvent[], urgent: boolean) {
+    if (this.gamepadSendable) {
+      this.enqueue(events, urgent);
+      return;
+    }
+    // 对方接不了：第一次按下按钮时说一声为什么（不盖住别的提示）
+    const pressed = events.some((e) => e.type === "gamepad" && (e.buttons ?? 0) !== 0);
+    if (pressed && this.gamepadEnabled && this.gamepadState !== null && !this.gamepadTold) {
+      this.gamepadTold = true;
+      if (!this.notice) {
+        this.notice = { kind: "gamepadUnavailable", state: this.gamepadState, platform: this.hostPlatform, detail: this.gamepadDetail };
+        this.emit();
+      }
+    }
   }
 
   /** 把本机麦克风发给对方（第一次打开时浏览器会问能不能用麦克风） */
@@ -1247,14 +1398,29 @@ export class RemoteSession {
    * 打开 / 关闭对方的防窥模式。先显示成正在打开 / 已关闭，对方换好了再说（换成虚拟显示器要几秒）。
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
-  setPrivacy(on: boolean) {
+  setPrivacy(on: boolean, screen: PrivacyScreen | null = null) {
+    if (screen) this.privacyScreen = screen;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
+      if (on) this.sendPrivacyScreen();
       this.command({ cmd: "privacy", sid: this.sid, on });
       this.privacyState = on ? "starting" : "off";
       this.privacyDetail = null;
     }
     this.emit();
+  }
+
+  /** 选择防窥虚拟屏模式；防窥已打开时立即让被控端调整。 */
+  setPrivacyScreen(screen: PrivacyScreen) {
+    this.privacyScreen = screen;
+    if (this.privacyWanted) this.sendPrivacyScreen();
+    this.emit();
+  }
+
+  private sendPrivacyScreen() {
+    if (this.sid !== null && this.privacyScreen) {
+      this.command({ cmd: "privacyScreen", sid: this.sid, screen: this.privacyScreen });
+    }
   }
 
   /** 正在把本机麦克风发给对方 */
@@ -1338,6 +1504,7 @@ export class RemoteSession {
     this.interactive = v;
     this.input.interactive = v;
     if (!v) this.releaseAll();
+    this.syncGamepads();
     this.layout();
   }
 
@@ -1646,6 +1813,28 @@ interface Detached {
   input: RemoteInput;
 }
 
+interface CursorArt {
+  image: string;
+  width: number;
+  height: number;
+  hotX: number;
+  hotY: number;
+}
+
+interface CursorRender {
+  native: "none" | "default";
+  art?: CursorArt;
+}
+
+interface CursorSurface {
+  screen: HTMLElement;
+  element: HTMLDivElement;
+  render: CursorRender | null;
+  client: { x: number; y: number } | null;
+  pos: { x: number; y: number } | null;
+  native: "none" | "default" | null;
+}
+
 /** 光标的一个形状（RGBA，非预乘） */
 interface CursorImage {
   w: number;
@@ -1653,8 +1842,8 @@ interface CursorImage {
   hx: number;
   hy: number;
   rgba: Uint8ClampedArray;
-  /** 按几种比例缩放、生成好的 CSS cursor（最近用的在前面） */
-  made?: { scale: number; css: string }[];
+  /** 按几种比例缩放、生成好的 DOM 光标图像（最近用的在前面） */
+  made?: { scale: number; art: CursorArt }[];
 }
 
 function sameView(a: StreamView[], b: StreamView[]): boolean {

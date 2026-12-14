@@ -78,29 +78,35 @@ pub fn input_is_secure() -> bool {
 
 /// 把当前线程切到输入桌面。返回线程现在是否在输入桌面上（打不开输入桌面、切换失败时为 false）。
 pub fn follow() -> bool {
+    follow_changed().0
+}
+
+/// 和 [`follow`] 一样，同时返回这次是否真的切换了桌面。采集线程用它判断要不要重开 DXGI/WGC：
+/// UAC 提权框、锁屏会切到 Winlogon 安全桌面，旧桌面上的采集对象必须马上丢掉。
+pub fn follow_changed() -> (bool, bool) {
     unsafe {
         let Ok(input) = OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
             DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
         ) else {
-            return false;
+            return (false, false);
         };
         let current = GetThreadDesktop(GetCurrentThreadId()).ok();
         let target = name(input);
         if target.is_some() && current.and_then(name) == target {
             let _ = CloseDesktop(input);
-            return true;
+            return (true, false);
         }
         if let Err(e) = SetThreadDesktop(input) {
             debug!("can't switch to the input desktop {target:?}: {e}");
             let _ = CloseDesktop(input);
-            return false;
+            return (false, false);
         }
         debug!("switched to the input desktop {target:?}");
         if let Some(old) = ATTACHED.replace(Some(input)) {
             let _ = CloseDesktop(old);
         }
-        true
+        (true, true)
     }
 }

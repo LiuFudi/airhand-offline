@@ -115,7 +115,7 @@ class UpdateCheckTest {
         assertEquals("ab".repeat(32), UpdateCheck.digest("sha256:" + "AB".repeat(32)))
         assertNull(UpdateCheck.digest("md5:abc"))
         assertNull(UpdateCheck.digest(null))
-        val sums = "${"11".repeat(32)}  Airhand_0.4.1_windows-x64-setup.exe\n${"CD".repeat(32)}  Airhand_0.4.1_android.apk\n"
+        val sums = "${"11".repeat(32)}  Airhand-0.4.1-x64-Win-Installer.exe\n${"CD".repeat(32)}  Airhand_0.4.1_android.apk\n"
         assertEquals("cd".repeat(32), UpdateCheck.sumOf(sums, "Airhand_0.4.1_android.apk"))
         assertNull(UpdateCheck.sumOf(sums, "Airhand_0.4.1_ios-unsigned.ipa"))
     }

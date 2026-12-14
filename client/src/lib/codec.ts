@@ -131,9 +131,40 @@ export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
   return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
 }
 
+const MEDIA_CAPABILITY: Record<Codec, string> = {
+  h264: 'video/mp4; codecs="avc1.640033"',
+  h265: 'video/mp4; codecs="hvc1.1.6.L153.B0"',
+  av1: 'video/mp4; codecs="av01.0.13M.08"',
+};
+
+/**
+ * WebCodecs 的 isConfigSupported 只说明“能解”，并不保证是硬件解码；AV1 软件解码在
+ * 2K/4K 60fps 下很容易把解码队列堆满，最终表现为只有十几到二十帧。
+ * 对可选格式再问 MediaCapabilities：只有 supported + powerEfficient 才算硬件可用。
+ */
+async function hardwareDecodeSupported(codec: Codec): Promise<boolean> {
+  const caps = typeof navigator === "undefined" ? undefined : navigator.mediaCapabilities;
+  if (!caps?.decodingInfo) return true;
+  try {
+    const r = await caps.decodingInfo({
+      type: "file",
+      video: {
+        contentType: MEDIA_CAPABILITY[codec],
+        width: 1920,
+        height: 1080,
+        bitrate: 8_000_000,
+        framerate: 60,
+      },
+    });
+    return r.supported && r.powerEfficient;
+  } catch {
+    return false;
+  }
+}
+
 let probeCache: Promise<Codec[]> | null = null;
 
-/** 探测本机可以（最好是硬件）解码的格式，H.264 必定可用 */
+/** 探测本机能硬件解码的格式；H.264 必定可用，作为最终兜底 */
 export function supportedDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
@@ -143,10 +174,13 @@ export function supportedDecoders(): Promise<Codec[]> {
           codec: PROBE[c],
           codedWidth: 1920,
           codedHeight: 1080,
-          hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
+          hardwareAcceleration: "prefer-hardware",
           optimizeForLatency: true,
         });
-        if (r.supported) out.push(c);
+        if (!r.supported) continue;
+        // H.264 软件解码通常仍能满足桌面帧率；HEVC/AV1 只接受硬件解码。
+        if (c !== "h264" && !(await hardwareDecodeSupported(c))) continue;
+        out.push(c);
       } catch {
         /* 不支持 */
       }

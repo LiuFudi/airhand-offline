@@ -19,6 +19,8 @@
 //! `host_key` 是那台电脑的端到端加密公钥（第一次连上时记下，见 `airhand_link::controller` 的"端到端加密"）：
 //! 之后只认它，对不上就警告。是公钥，不用加密。
 //!
+//! `code` 是对方的 6 位控制码，或者离线局域网的 IP 地址（可带端口）；`auth_code` 是离线连接用过的 6 位认证码。
+//!
 //! 控制码能直接控制那台电脑，相当于钥匙：
 //! * Windows：config.toml 在安装目录里，本机的所有账户都能读，所以 `code` 用**当前用户**的 DPAPI 加密，
 //!   别的账户、别的电脑都解不开。解不开的（别的账户保存的）原样保留，不显示；
@@ -63,6 +65,9 @@ pub struct Device {
     /// 对方的端到端加密公钥（64 位十六进制）
     #[serde(default)]
     pub host_key: Option<String>,
+    /// 离线局域网连接用过的 6 位认证码；Windows 上加密保存
+    #[serde(default)]
+    pub auth_code: Option<String>,
     /// 最后一次连接的时间（Unix 毫秒）
     #[serde(default)]
     pub last_used: i64,
@@ -85,9 +90,11 @@ fn mouse_mode(s: &str) -> Option<&'static str> {
     }
 }
 
-/// 6 位数字、不以 0 开头（与 airhand_proto::parse_code 相同）
+/// 6 位在线控制码，或者离线局域网的 IP 地址（可带端口）
 pub fn valid_code(code: &str) -> bool {
-    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0')
+    let code = code.trim();
+    (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0'))
+        || airhand_link::lan::parse_target(code).is_ok()
 }
 
 fn clip(s: &str) -> String {
@@ -96,6 +103,9 @@ fn clip(s: &str) -> String {
 
 /// 整理控制台发来的列表：去掉无效的、重复的，按最后连接时间排序，最多 [`MAX`] 台
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
+    for d in &mut list {
+        d.code = d.code.trim().to_string();
+    }
     list.retain(|d| valid_code(&d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
     let mut seen = std::collections::HashSet::new();
@@ -106,6 +116,12 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
         d.os = clip(&d.os);
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
         d.host_key = d.host_key.as_deref().and_then(host_key);
+        d.auth_code = d
+            .auth_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| airhand_proto::parse_pairing(a).is_some())
+            .map(str::to_string);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
     }
     list
@@ -178,6 +194,12 @@ fn from_table(t: &Table) -> Option<Device> {
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
+        auth_code: t
+            .get("auth_code")
+            .and_then(Item::as_str)
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_string),
     })
 }
 
@@ -199,7 +221,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
     })
 }
 
-/// 解开 `code`：6 位数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
+/// 解开 `code` / `auth_code`：明文原样使用（macOS / Linux，或者手动添加的）；Windows 上加密过的按 DPAPI 解密。
 /// 解不开（别的账户保存的、坏了的）返回 `None`
 fn open(mut d: Device) -> Option<Device> {
     if !valid_code(&d.code) {
@@ -207,6 +229,17 @@ fn open(mut d: Device) -> Option<Device> {
         if !valid_code(&d.code) {
             return None;
         }
+    }
+    if let Some(auth) = d.auth_code.take() {
+        let auth = if airhand_proto::parse_pairing(&auth).is_some() {
+            auth
+        } else {
+            crate::config::secret::open_device_code(&auth).ok()?
+        };
+        if airhand_proto::parse_pairing(&auth).is_none() {
+            return None;
+        }
+        d.auth_code = Some(auth);
     }
     Some(d)
 }
@@ -237,6 +270,9 @@ pub fn for_file(mine: Vec<Device>) -> Result<Vec<Device>> {
 
 fn seal(mut d: Device) -> Result<Device> {
     d.code = crate::config::secret::seal_device_code(&d.code)?;
+    if let Some(auth) = d.auth_code.take() {
+        d.auth_code = Some(crate::config::secret::seal_device_code(&auth)?);
+    }
     Ok(d)
 }
 
@@ -278,6 +314,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if let Some(k) = d.host_key.as_deref().and_then(host_key) {
         t["host_key"] = toml_edit::value(k);
+    }
+    if let Some(auth) = d.auth_code.as_deref().filter(|a| !a.trim().is_empty()) {
+        t["auth_code"] = toml_edit::value(auth);
     }
     Some(t)
 }
@@ -369,6 +408,7 @@ mod tests {
             mouse: Some("game".into()),
             swap_ctrl_command: true,
             host_key: Some("ab".repeat(32)),
+            auth_code: None,
         }
     }
 
@@ -404,6 +444,7 @@ mod tests {
             swap_ctrl_command: false,
             last_used: 0,
             host_key: None,
+            auth_code: None,
             ..d.clone()
         };
         let bare_table = to_table(&bare).unwrap();
@@ -440,18 +481,25 @@ code = "777777"
 quality = { fps = 30, bitrate_kbps = 4000, max_short = 720, adaptive = false, codec = "H265" }
 
 [[device]]
+code = "192.168.1.20:4433"
+name = "Old offline device"
+auth_code = "482913"
+
+[[device]]
 name = "no code"
 "#
         .parse()
         .unwrap();
         let list = entries(&doc);
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert_eq!(list[0].code, "123456");
         assert_eq!(list[1].name, "Mac");
         assert!(list[1].last_used > 0);
         // 帧率超出范围：画质整个不要，用控制台的默认
         assert_eq!(list[1].quality, None);
         assert_eq!(list[2].quality.map(|q| q.codec), Some(Codec::H265));
+        assert_eq!(list[3].code, "192.168.1.20:4433");
+        assert_eq!(list[3].auth_code.as_deref(), Some("482913"));
         assert!(list.into_iter().all(|d| open(d).is_some()));
     }
 
@@ -485,5 +533,14 @@ name = "no code"
             ..device("482913", 1)
         };
         assert_eq!(open(broken), None);
+    }
+
+    #[test]
+    fn offline_address_and_auth_code_table_roundtrip() {
+        let mut d = device("192.168.1.20:4433", 1_762_597_230_000);
+        d.auth_code = Some("482913".into());
+        assert!(valid_code(&d.code));
+        let back = from_table(&to_table(&d).unwrap()).unwrap();
+        assert_eq!(open(back), Some(d));
     }
 }

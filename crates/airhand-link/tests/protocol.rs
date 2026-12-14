@@ -8,12 +8,13 @@
 //! 这个测试检查文件和 Rust 的实现一致；另外两边的测试（`npm test`、`./gradlew testDebugUnitTest`）读同一个文件。
 //! 改了格式之后用 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 重新生成，再让另外两边跟上。
 
-use airhand_link::controller::{Command, ConnectOptions};
+use airhand_link::controller::{Command, ConnectOptions, TerminalResume};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
-    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings, StreamView,
-    SystemAction, TouchPhase,
+    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, PrivacyScreen, QualitySettings,
+    StreamView, SystemAction, TouchPhase,
 };
+use airhand_proto::terminal::TermSize;
 use serde_json::{Value, json};
 
 fn hex(b: &[u8]) -> String {
@@ -56,6 +57,18 @@ fn inputs() -> Vec<InputEvent> {
         InputEvent::System {
             action: SystemAction::Back,
         },
+        // 手柄的状态：按钮是 XInput 的位（A = 0x1000），Y 轴向上为正
+        InputEvent::Gamepad {
+            pad: 1,
+            buttons: 0x1000 | 0x0001,
+            left_trigger: 0,
+            right_trigger: 255,
+            left_x: -32768,
+            left_y: 32767,
+            right_x: 0,
+            right_y: -1,
+        },
+        InputEvent::GamepadRemoved { pad: 1 },
     ]
 }
 
@@ -130,6 +143,17 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Privacy { sid: 3, on: true },
         ),
         (
+            json!({ "cmd": "privacyScreen", "sid": 3, "screen": { "width": 2560, "height": 1440, "hz": 120 } }),
+            Command::PrivacyScreen {
+                sid: 3,
+                screen: PrivacyScreen {
+                    width: 2560,
+                    height: 1440,
+                    hz: 120,
+                },
+            },
+        ),
+        (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
             Command::Clipboard {
                 sid: 3,
@@ -159,6 +183,51 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "disconnect", "sid": 3 }),
             Command::Disconnect { sid: 3 },
         ),
+        // 远程终端（终端会话里；手机还没有终端的界面）。接回断线前的终端时带着凭证和收到了哪里
+        (
+            json!({ "cmd": "terminalOpen", "sid": 3, "term": 1, "size": { "cols": 120, "rows": 40 },
+                    "resume": { "token": "0f".repeat(16), "offset": 4096 } }),
+            Command::TerminalOpen {
+                sid: 3,
+                term: 1,
+                size: TermSize {
+                    cols: 120,
+                    rows: 40,
+                },
+                resume: Some(TerminalResume {
+                    token: "0f".repeat(16),
+                    offset: 4096,
+                }),
+            },
+        ),
+        (
+            json!({ "cmd": "terminalInput", "sid": 3, "term": 1, "data": "ls\r" }),
+            Command::TerminalInput {
+                sid: 3,
+                term: 1,
+                data: "ls\r".into(),
+            },
+        ),
+        (
+            json!({ "cmd": "terminalResize", "sid": 3, "term": 1, "size": { "cols": 80, "rows": 24 } }),
+            Command::TerminalResize {
+                sid: 3,
+                term: 1,
+                size: TermSize { cols: 80, rows: 24 },
+            },
+        ),
+        (
+            json!({ "cmd": "terminalAck", "sid": 3, "term": 1, "offset": 8192 }),
+            Command::TerminalAck {
+                sid: 3,
+                term: 1,
+                offset: 8192,
+            },
+        ),
+        (
+            json!({ "cmd": "terminalClose", "sid": 3, "term": 1 }),
+            Command::TerminalClose { sid: 3, term: 1 },
+        ),
     ]
 }
 
@@ -182,6 +251,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             audio: true,
             view: Vec::new(),
             privacy: true,
+            terminal: false,
         },
     )
 }

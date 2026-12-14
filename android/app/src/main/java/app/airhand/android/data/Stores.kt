@@ -6,6 +6,7 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.NetworkMode
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +71,8 @@ enum class WheelMode(val id: String) {
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
+    /** 首页默认使用的网络模式：中转或局域网直连 */
+    val networkMode: NetworkMode = NetworkMode.ONLINE,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
@@ -127,6 +130,17 @@ data class Settings(
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
+    /** 远程终端的字号（终端页面的 CSS 像素，[TERMINAL_FONT_MIN]..[TERMINAL_FONT_MAX]）：双指缩放、菜单里改，所有终端共用 */
+    val terminalFont: Int = TERMINAL_FONT_DEFAULT,
+    /**
+     * 首页输满控制码（、粘贴控制码）时开终端而不是远程画面：跟着最近一次点的是"终端"还是"连接"
+     * （和桌面控制台按回车接着最近一次的连法一样）
+     */
+    val preferTerminal: Boolean = false,
+    /** Privacy virtual-display resolution: "controller" or COMMON_PRIVACY_RESOLUTIONS id. */
+    val privacyResolutionChoice: String = "controller",
+    /** Privacy virtual-display refresh rate: "controller" or a numeric rate. */
+    val privacyRefreshChoice: String = "controller",
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -137,6 +151,7 @@ data class Settings(
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
+        .put("networkMode", networkMode.wire)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
@@ -162,6 +177,10 @@ data class Settings(
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
+        .put("terminalFont", terminalFont)
+        .put("preferTerminal", preferTerminal)
+        .put("privacyResolutionChoice", privacyResolutionChoice)
+        .put("privacyRefreshChoice", privacyRefreshChoice)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -173,14 +192,38 @@ data class Settings(
         /** 存着的双指滑动速度认到多少（屏幕密度 5 的上限）；这台能设到多少见 Gestures.maxScrollPercent */
         const val TOUCH_SCROLL_MAX = 1000
 
+        /** 远程终端的字号（和终端页面 client/mobile-terminal/terminal.js 的 FONT_MIN / FONT_MAX 一样） */
+        const val TERMINAL_FONT_MIN = 8
+        const val TERMINAL_FONT_MAX = 28
+        const val TERMINAL_FONT_DEFAULT = 13
+
+        private const val LEGACY_LOOPBACK_SERVER = "127.0.0.1:4433"
+
         fun parse(o: JSONObject): Settings {
             val d = Settings()
             val tips = o.optJSONArray("tipsSeen")
+            val storedServer = o.optString("server", d.server).trim().ifBlank { d.server }
+            val storedFingerprint = o.optString("fingerprint", d.fingerprint)
+            val storedTrustedServer = o.optString("trustedServer", "")
+            val storedTrustedFp = o.optString("trustedFp", "")
+            val migrateLegacyLoopback =
+                storedServer == LEGACY_LOOPBACK_SERVER && d.server.trim() != LEGACY_LOOPBACK_SERVER
+            val server = if (migrateLegacyLoopback) d.server.trim() else storedServer
+            val fingerprint = if (migrateLegacyLoopback) "" else storedFingerprint
+            val trustedServer = if (migrateLegacyLoopback) "" else storedTrustedServer
+            val trustedFp = if (migrateLegacyLoopback) "" else storedTrustedFp
+            // 0.4.4 上游源码里的 127.0.0.1:4433 只是占位符。Android 上的回环地址指向手机自身，
+            // 不可能连接控制端电脑的中转；迁移时同时清掉旧证书固定记录。
+            // Migrate the -3 resolution+refresh combination to two independent choices.
+            val legacy = o.optString("privacyScreenChoice", "controller")
+            val legacyResolution = if (legacy == "controller") "controller" else legacy.substringBefore("@")
+            val legacyRefresh = if (legacy == "controller") "controller" else legacy.substringAfter("@", "controller")
             return Settings(
-                server = o.optString("server", d.server).ifBlank { d.server },
-                fingerprint = o.optString("fingerprint", d.fingerprint),
-                trustedServer = o.optString("trustedServer", ""),
-                trustedFp = o.optString("trustedFp", ""),
+                server = server,
+                networkMode = NetworkMode.of(o.optStringOrNull("networkMode")),
+                fingerprint = fingerprint,
+                trustedServer = trustedServer,
+                trustedFp = trustedFp,
                 deviceName = o.optString("deviceName", ""),
                 preset = o.optString("preset", d.preset),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
@@ -203,6 +246,11 @@ data class Settings(
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
+                terminalFont = o.optInt("terminalFont", d.terminalFont)
+                    .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
+                preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                privacyResolutionChoice = o.optString("privacyResolutionChoice", legacyResolution),
+                privacyRefreshChoice = o.optString("privacyRefreshChoice", legacyRefresh),
             )
         }
     }
@@ -269,8 +317,12 @@ class SettingsStore(context: Context) {
 
 /** 连接过的设备 */
 data class SavedDevice(
-    /** 6 位控制码 */
+    /** 在线模式是 6 位控制码；局域网模式是 IP 或 IP:port */
     val code: String,
+    /** 上次连接使用的网络模式；旧版本保存的设备默认中转 */
+    val networkMode: NetworkMode = NetworkMode.ONLINE,
+    /** 局域网认证码（6 位）；在线模式为 null */
+    val authCode: String? = null,
     /** 用户起的名字，null 表示用对方的设备名 */
     val alias: String? = null,
     val hostName: String = "",
@@ -287,6 +339,8 @@ data class SavedDevice(
 
     fun toJson(): JSONObject = JSONObject()
         .put("code", code)
+        .put("networkMode", networkMode.wire)
+        .put("authCode", authCode ?: JSONObject.NULL)
         .put("alias", alias ?: JSONObject.NULL)
         .put("hostName", hostName)
         .put("hostOs", hostOs)
@@ -298,6 +352,8 @@ data class SavedDevice(
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
             code = o.getString("code"),
+            networkMode = NetworkMode.of(o.optStringOrNull("networkMode")),
+            authCode = o.optStringOrNull("authCode")?.takeIf { it.length == 6 },
             alias = o.optStringOrNull("alias"),
             hostName = o.optString("hostName"),
             hostOs = o.optString("hostOs"),
@@ -333,12 +389,22 @@ class DeviceStore(context: Context) {
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
-    fun connected(code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
+    fun connected(
+        code: String,
+        hostName: String,
+        hostOs: String,
+        resume: String,
+        hostKey: String?,
+        networkMode: NetworkMode = NetworkMode.ONLINE,
+        authCode: String? = null,
+    ) {
         val old = get(code)
         val d = (old ?: SavedDevice(code)).copy(
+            networkMode = networkMode,
+            authCode = authCode?.takeIf { it.length == 6 } ?: old?.authCode,
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
-            resume = resume,
+            resume = if (networkMode == NetworkMode.ONLINE) resume else null,
             lastUsed = System.currentTimeMillis(),
             hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
         )

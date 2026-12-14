@@ -49,19 +49,24 @@ fn run() {
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
-    // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
-    let mut mode = Mode::default();
-    // 这次启用之后已经把虚拟显示器换成了 `mode`
-    let mut mode_set = false;
+    // 上次保存的虚拟屏分辨率；没保存过时跟本机主显示器，最后退回默认值。
+    let configured = crate::config::settings()
+        .virtual_display_mode
+        .as_deref()
+        .and_then(Mode::parse);
+    let mut mode = configured.unwrap_or_default();
+    let mut mode_saved = configured.is_some();
+    // 这次启用之后已经应用的模式
+    let mut applied_mode: Option<Mode> = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping) = {
+        let (wants, stopping, privacy_mode) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
                 sessions: w.sessions(now),
             };
-            (wants, w.stopping)
+            (wants, w.stopping, w.privacy_screen)
         };
         // 要退出了：什么都不要了，恢复原样
         let wants = if stopping { Wants::default() } else { wants };
@@ -96,26 +101,51 @@ fn run() {
                 continue;
             }
         };
-        if facts.physical_active
+        if configured.is_none()
+            && facts.physical_active
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
         {
             mode = m;
         }
+        let desired_mode = if wants.privacy {
+            privacy_mode.unwrap_or(mode)
+        } else {
+            mode
+        };
         let step = plan.step(wants, &facts, now);
         let mut busy = true;
         match step {
             Step::Idle => {
                 busy = false;
                 failures = 0;
-                if facts.virtual_active && !mode_set {
-                    match topology::apply_mode(mode) {
-                        Ok(true) => mode_set = true,
+                if facts.virtual_active && applied_mode != Some(desired_mode) {
+                    match topology::apply_mode(desired_mode) {
+                        Ok(true) => {
+                            applied_mode = Some(desired_mode);
+                        }
                         Ok(false) => {}
                         Err(e) => {
                             info!("{e:#}");
-                            mode_set = true;
+                            applied_mode = Some(desired_mode);
                         }
+                    }
+                }
+                // 用户可能直接在 Windows 的显示设置里改了虚拟屏。动作已经稳定时把这个值当成新的
+                // 首选分辨率并写回 config.toml，下次重启、重连都继续使用。
+                if privacy_mode.is_none()
+                    && applied_mode == Some(mode)
+                    && let Some(current) = topology::virtual_mode()
+                    && current != mode
+                {
+                    info!(?current, "the virtual display mode changed; remembering it");
+                    mode = current;
+                    mode_saved = false;
+                }
+                if facts.virtual_active && privacy_mode.is_none() && !mode_saved {
+                    match crate::config::save_virtual_display_mode(mode) {
+                        Ok(()) => mode_saved = true,
+                        Err(e) => warn!("can't save the virtual display mode: {e:#}"),
                     }
                 }
             }
@@ -129,14 +159,14 @@ fn run() {
                 }
             }
             Step::Enable => {
-                info!(?mode, "enabling the virtual display");
-                if let Err(e) = device::write_settings(mode) {
+                info!(?desired_mode, "enabling the virtual display");
+                if let Err(e) = device::write_settings(desired_mode) {
                     warn!("{e:#}");
                 }
                 match device::set_enabled(true) {
                     Ok(()) => {
                         enabled_at = Some(now);
-                        mode_set = false;
+                        applied_mode = None;
                         bump();
                     }
                     Err(e) => {
@@ -171,7 +201,7 @@ fn run() {
                 let r = topology::isolate();
                 if r.is_ok() {
                     plan.isolated = true;
-                    mode_set = false;
+                    applied_mode = None;
                     bump();
                 }
                 if let Err(e) = &r {
@@ -197,7 +227,7 @@ fn run() {
                 );
                 match topology::isolate() {
                     Ok(()) => {
-                        mode_set = false;
+                        applied_mode = None;
                         bump();
                     }
                     Err(e) => warn!("{e:#}"),

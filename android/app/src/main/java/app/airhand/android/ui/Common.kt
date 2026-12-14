@@ -109,8 +109,8 @@ fun serverColor(s: ServerState): Color = when (s) {
 
 /** 与服务器的连接状态：小圆点 + 文字 */
 @Composable
-fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
-    val text = when (state) {
+fun ServerPill(state: ServerState, lan: Boolean = false, onClick: (() -> Unit)? = null) {
+    val text = if (lan) stringResource(R.string.network_lan) else when (state) {
         ServerState.Connected -> stringResource(R.string.server_online)
         ServerState.Connecting -> stringResource(R.string.server_connecting)
         is ServerState.Disconnected -> stringResource(R.string.server_offline)
@@ -121,7 +121,7 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
         modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(serverColor(state)))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(if (lan) Brand.good else serverColor(state)))
             Spacer(Modifier.width(8.dp))
             Text(text, style = MaterialTheme.typography.labelMedium)
         }

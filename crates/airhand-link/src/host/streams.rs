@@ -234,6 +234,23 @@ impl Express {
     }
 }
 
+/// 晚到太久的一批输入（见 `airhand_proto::session` 的"过时的输入"）还做什么：不在网络恢复后重放过时的操作。
+/// 这一串里的第一批（`released` 为假）换成"释放所有按键"（丢掉的里面可能有松开按键），之后的都不要。
+///
+/// 拔掉手柄（`GamepadRemoved`）照样做：晚一点拔掉不会做错什么，丢掉的话那个虚拟手柄会一直插着——控制端只说一次。
+/// 按着的手柄不用管：控制端每隔一会儿会再说一次（`crate::controller` 的队列）。没什么可做的是 `None`
+fn late_input(events: Vec<InputEvent>, released: bool) -> Option<Vec<InputEvent>> {
+    let removed = events
+        .into_iter()
+        .filter(|e| matches!(e, InputEvent::GamepadRemoved { .. }));
+    let out: Vec<InputEvent> = (!released)
+        .then_some(InputEvent::ReleaseAll)
+        .into_iter()
+        .chain(removed)
+        .collect();
+    (!out.is_empty()).then_some(out)
+}
+
 /// 控制端的一条消息交给会话时是什么请求（直连的回答不在这里）。没什么可做的是 `None`
 pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
     Some(match m {
@@ -263,8 +280,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
-        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
-        ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
+        ControllerMsg::PrivacyScreen(screen) => Request::PrivacyScreen(screen.sanitized()?),
+        ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
+        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
+        ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
+            return None;
+        }
     })
 }
 
@@ -317,6 +338,8 @@ pub struct Admitted {
     pub view: Vec<StreamView>,
     /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
+    pub terminal: bool,
 }
 
 impl HostStreams {
@@ -359,6 +382,7 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
+            terminal: r.intro.terminal,
         };
         info!(
             session_id,
@@ -661,16 +685,14 @@ async fn read_all(r: Readers) -> Result<()> {
                     if !stale {
                         released = false;
                         ControllerMsg::Input { t, events }
-                    } else if released {
-                        continue;
                     } else {
-                        // 不在网络恢复后重放过时的操作；丢掉的里面可能有松开按键，所以松开所有按键
-                        warn!(session_id, "dropping input that arrived too late");
-                        released = true;
-                        ControllerMsg::Input {
-                            t,
-                            events: vec![InputEvent::ReleaseAll],
+                        if !released {
+                            warn!(session_id, "dropping input that arrived too late");
                         }
+                        let late = late_input(events, released);
+                        released = true;
+                        let Some(events) = late else { continue };
+                        ControllerMsg::Input { t, events }
                     }
                 }
                 m => m,
@@ -697,6 +719,7 @@ async fn read_all(r: Readers) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airhand_proto::session::PrivacyScreen;
 
     #[tokio::test]
     async fn bulk_backpressure_cannot_delay_control_or_keep_a_closed_session_alive() {
@@ -782,6 +805,15 @@ mod tests {
             request(ControllerMsg::Privacy { on: false }),
             Some(Request::Privacy(false))
         );
+        let privacy_screen = PrivacyScreen {
+            width: 2560,
+            height: 1440,
+            hz: 120,
+        };
+        assert_eq!(
+            request(ControllerMsg::PrivacyScreen(privacy_screen)),
+            Some(Request::PrivacyScreen(privacy_screen))
+        );
         let wild = QualitySettings {
             fps: 0,
             ..QualitySettings::default()
@@ -789,6 +821,39 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::Settings(wild)),
             Some(Request::Settings(wild.sanitized()))
+        );
+    }
+
+    /// 晚到太久的输入：一串里的第一批换成"释放所有按键"，之后的不要；拔掉手柄照样做（控制端不会再说）
+    #[test]
+    fn late_input_only_releases_and_unplugs() {
+        let key = InputEvent::Key {
+            code: "KeyA".into(),
+            down: true,
+        };
+        let pad = InputEvent::Gamepad {
+            pad: 1,
+            buttons: 0x1000,
+            left_trigger: 0,
+            right_trigger: 0,
+            left_x: 0,
+            left_y: 0,
+            right_x: 0,
+            right_y: 0,
+        };
+        let removed = InputEvent::GamepadRemoved { pad: 0 };
+        assert_eq!(
+            late_input(vec![key.clone(), pad.clone()], false),
+            Some(vec![InputEvent::ReleaseAll])
+        );
+        assert_eq!(late_input(vec![key.clone(), pad.clone()], true), None);
+        assert_eq!(
+            late_input(vec![pad.clone(), removed.clone()], false),
+            Some(vec![InputEvent::ReleaseAll, removed.clone()])
+        );
+        assert_eq!(
+            late_input(vec![key, removed.clone(), pad], true),
+            Some(vec![removed])
         );
     }
 

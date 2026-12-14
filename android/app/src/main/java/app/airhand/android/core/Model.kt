@@ -219,6 +219,35 @@ enum class OsKind(val wire: String) {
  * 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
  * 对方是装了虚拟显示器驱动的 Windows、允许了"辅助功能"的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
  */
+/** Virtual display mode requested by the controller for Windows privacy mode. */
+data class PrivacyScreen(val width: Int, val height: Int, val hz: Int)
+
+data class PrivacyResolution(val id: String, val width: Int, val height: Int)
+
+val COMMON_PRIVACY_RESOLUTIONS: List<PrivacyResolution> = listOf(
+    PrivacyResolution("1280x720", 1280, 720),
+    PrivacyResolution("1920x1080", 1920, 1080),
+    PrivacyResolution("2560x1440", 2560, 1440),
+    PrivacyResolution("3440x1440", 3440, 1440),
+    PrivacyResolution("3840x2160", 3840, 2160),
+)
+
+val COMMON_PRIVACY_REFRESH_RATES: List<Int> = listOf(30, 50, 60, 75, 90, 100, 120, 144, 165, 240)
+
+fun privacyScreenForSelection(
+    resolutionChoice: String,
+    refreshChoice: String,
+    controller: PrivacyScreen,
+): PrivacyScreen {
+    val resolution = if (resolutionChoice == "controller") null else COMMON_PRIVACY_RESOLUTIONS.firstOrNull { it.id == resolutionChoice }
+    val hz = if (refreshChoice == "controller") controller.hz else refreshChoice.toIntOrNull()
+    return PrivacyScreen(
+        width = resolution?.width ?: controller.width,
+        height = resolution?.height ?: controller.height,
+        hz = hz ?: controller.hz,
+    )
+}
+
 enum class PrivacyState(val wire: String) {
     /** 这台被控端开不了：Windows 没装虚拟显示器驱动 / 不是为所有用户安装的；Mac 没允许"辅助功能" */
     UNAVAILABLE("unavailable"),
@@ -243,6 +272,30 @@ enum class PrivacyState(val wire: String) {
     companion object {
         /** 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了 */
         fun fromWire(s: String?): PrivacyState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
+/** 被控端能不能接本机的手柄（`airhand_proto::session::GamepadSupport`，见 [app.airhand.android.controller.Gamepads]） */
+enum class GamepadSupport(val wire: String) {
+    /** 对方的平台不支持（macOS） */
+    UNSUPPORTED("unsupported"),
+
+    /** 缺驱动：Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput */
+    NO_DRIVER("noDriver"),
+
+    /** Linux 上对方的 Airhand 不能用 /dev/uinput */
+    NO_PERMISSION("noPermission"),
+    READY("ready"),
+
+    /** 插不上虚拟手柄（detail 是原因），对方在用到时重试 */
+    FAILED("failed");
+
+    /** 手柄的输入发得过去（插不上的也发：对方在用到时重试） */
+    val usable get() = this == READY || this == FAILED
+
+    companion object {
+        /** 不认识的（对方版本新增的；Rust 那边已经报成 unsupported）当作不支持 */
+        fun fromWire(s: String?): GamepadSupport = entries.firstOrNull { it.wire == s } ?: UNSUPPORTED
     }
 }
 

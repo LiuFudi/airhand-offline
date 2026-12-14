@@ -102,6 +102,22 @@ pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig>
     Ok(cfg)
 }
 
+/// 离线 LAN：首次连接没有控制通道交换证书指纹；先接受任意服务器证书，
+/// 随后由 6 位认证码的 SPAKE2 + Noise 握手认证对端。
+pub(crate) fn client_config_any(cert: &Cert) -> Result<ClientConfig> {
+    let provider = provider();
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyServer(provider)))
+        .with_client_auth_cert(vec![cert.der.clone()], cert.key.clone_key().into())
+        .context("bad direct path certificate")?;
+    tls.alpn_protocols = vec![DIRECT_ALPN.to_vec()];
+    let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    cfg.transport_config(Arc::new(transport()));
+    Ok(cfg)
+}
+
 /// 直连另一头的证书指纹（握手完成之后才有）
 pub(crate) fn peer_fingerprint(conn: &Connection) -> Option<[u8; 32]> {
     let certs = conn
@@ -130,6 +146,45 @@ fn tls13_signature(
 struct Pinned {
     provider: Arc<CryptoProvider>,
     fingerprint: [u8; 32],
+}
+
+/// 离线 LAN 首次连接：接受任意服务器证书，但照样验证 TLS 1.3 握手签名。
+#[derive(Debug)]
+struct AnyServer(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for AnyServer {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.2 isn't used".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        tls13_signature(&self.0, message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
 }
 
 impl ServerCertVerifier for Pinned {

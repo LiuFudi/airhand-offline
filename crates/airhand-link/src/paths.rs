@@ -11,6 +11,7 @@
 //! 声音发送时可短暂等发送缓冲。只关心最新值的控制数据报直接入队，满时由 QUIC 优先丢掉旧数据报。
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +55,8 @@ struct Shared {
     state: Mutex<State>,
     /// 往现在这条直连上写画面失败了几次（[`Paths::report_broken`]）
     broken: watch::Sender<u64>,
+    /// 这条连接本身就是设备之间的局域网连接：没有单独的中转路径
+    direct_only: AtomicBool,
 }
 
 #[derive(Default)]
@@ -76,11 +79,21 @@ impl Paths {
             relay,
             state: Mutex::default(),
             broken: watch::Sender::new(0),
+            direct_only: AtomicBool::new(false),
         }))
     }
 
     pub fn relay(&self) -> &Connection {
         &self.0.relay
+    }
+
+    /// 标记这条连接本身就是局域网直连（后面没有中转服务器）。
+    pub(crate) fn mark_direct_only(&self) {
+        self.0.direct_only.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_direct_only(&self) -> bool {
+        self.0.direct_only.load(Ordering::Relaxed)
     }
 
     /// 通着的直连
@@ -219,5 +232,20 @@ impl DatagramSender {
             .inspect_err(|e| debug!("can't seal a control datagram: {e:#}"))
             .ok()
             .map(Bytes::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lan_connection_can_be_marked_direct_only() {
+        let (client, _server) = crate::tests::quic_pair().await;
+        let paths = Paths::new(client);
+        assert!(!paths.is_direct_only());
+        paths.mark_direct_only();
+        assert!(paths.is_direct_only());
+        assert!(paths.clone().is_direct_only());
     }
 }

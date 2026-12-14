@@ -31,7 +31,7 @@ enum L {
         "setup_server_title": "先设置服务器", "setup_server_body": "Airhand 通过你自己部署的中转服务器连接设备。在“设置”里填上服务器地址就能开始使用。",
         "go_settings": "去设置",
         // 配对
-        "pairing_title": "输入配对码", "pairing_hint": "对方显示的 6 位配对码（电脑在 Airhand 托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台设备，下次不用再输",
+        "pairing_title": "输入配对码", "pairing_hint": "对方显示的 6 位配对码（电脑在 Airhand 主页上，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台设备，下次不用再输",
         "pairing_label": "配对码", "session_safety": "安全码 %@",
         // 共享本机
         "share_intro_title": "让别人远程查看这台设备", "share_intro_body": "开始共享后，对方在 Airhand 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台设备的屏幕和声音。只把这两个码告诉信任的人。",
@@ -121,6 +121,18 @@ enum L {
         "privacy_unavailable_mac": "对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）",
         "privacy_not_allowed": "对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）",
         "privacy_note": "对方电脑前的人可以断开它的网络或者重启它来结束防窥模式",
+        "gamepads": "手柄", "gamepad_toggle": "把手柄插到对方电脑上",
+        "gamepad_ready": "这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动",
+        "gamepad_no_driver_windows": "对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand",
+        "gamepad_no_driver_linux": "对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput",
+        "gamepad_no_permission": "对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则",
+        "gamepad_failed": "对方电脑没能插上虚拟手柄（%@），再用手柄时会重试",
+        "gamepad_unsupported": "对方电脑不能接手柄", "gamepad_unsupported_mac": "对方是 Mac：macOS 不允许插虚拟手柄",
+        "gamepad_none": "在这台设备接着的手柄上按一下按键就开始用它", "gamepad_no_rumble": "不能震动",
+        "gamepad_refused": "手柄没有发给对方：%@",
+        "gamepad_screen": "屏幕上的手柄（游戏按键）",
+        "gamepad_screen_off": "屏幕上的手柄没有发给对方：菜单 → 手柄里的开关关着",
+        "gamepad_screen_unknown": "屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下",
         "view_only_host": "对方是 iPhone / iPad，只能看不能操作",
         "files_sent": "已放进对方的剪贴板，到对方那里粘贴即可", "files_received": "对方复制了 %d 项",
         "files_save": "保存到“文件”", "files_saved": "已保存到“文件 › 我的 iPhone › Airhand”", "files_failed": "%@ 没有保存成功",
@@ -143,6 +155,7 @@ enum L {
         "game_tpl_shooter": "射击（WASD）", "game_tpl_shooter_desc": "摇杆（推出边缘奔跑）、开火（按住拖动瞄准）、开镜、跳、蹲、换弹、武器 1–3",
         "game_tpl_skills": "技能（MOBA / ARPG）", "game_tpl_skills_desc": "Q W E R、D F、物品 1–4、B、空格；点画面就是点击",
         "game_tpl_arrows": "方向键（横版 / 模拟器）", "game_tpl_arrows_desc": "方向键摇杆、Z X C、空格、回车、Esc",
+        "game_tpl_gamepad": "手柄（Xbox）", "game_tpl_gamepad_desc": "画面上的 Xbox 360 手柄：左右摇杆、方向键、A B X Y、LB RB LT RT、Back、Start；对方电脑要能接手柄",
         "game_tpl_blank": "空白", "game_tpl_blank_desc": "自己添加按钮",
         "game_add": "添加", "game_layout_settings": "方案设置", "game_edit_hint": "拖动摆放 · 双指捏合调大小 · 点一下修改",
         "game_discard_title": "放弃修改？", "game_discard_text": "对这个方案的修改不会保存。", "game_discard": "放弃",
@@ -151,13 +164,18 @@ enum L {
         "game_look": "拖动可以转视角", "game_look_desc": "按着的时候，例如一边开火一边瞄准", "game_size": "大小",
         "game_stick_keys": "方向", "game_sprint": "推出边缘时加按", "game_sprint_none": "不加",
         "game_floating": "从按下的地方开始", "game_floating_desc": "拇指不用正好落在摇杆中间",
+        "game_pad_dpad": "手柄方向键", "game_pad_left_stick": "手柄左摇杆", "game_pad_right_stick": "手柄右摇杆",
+        "game_pad_note": "手柄的按钮、摇杆发给对方电脑上的虚拟 Xbox 360 手柄（和这里接着的手柄一样），对方要能接手柄（Windows 要装 usbip-win2）",
         "game_opacity": "不透明度", "game_look_speed": "转视角灵敏度", "game_haptics": "按下时振动",
         "game_pick_title": "选择按键", "game_pick_combo": "组合键（最多 3 个，按顺序一起按下）",
         "game_group_mouse": "鼠标", "game_group_common": "常用", "game_group_letters": "字母", "game_group_digits": "数字",
-        "game_group_function": "功能键", "game_group_nav": "方向和编辑", "game_group_symbols": "符号",
+        "game_group_function": "功能键", "game_group_nav": "方向和编辑", "game_group_symbols": "符号", "game_group_pad": "手柄（Xbox）",
         "game_mouse_left": "左键", "game_mouse_right": "右键", "game_mouse_middle": "中键", "game_wheel_up": "滚轮↑", "game_wheel_down": "滚轮↓",
         "game_duplicate_item": "复制", "game_empty_layout_hint": "还没有按钮，点上面的 + 添加", "game_tip": "按住按钮就是按着那个键；空白处拖动在游戏隐藏光标时转视角。菜单 → 游戏按键 → 编辑布局可以自己摆。",
         // 快捷键
+        "shortcut_add": "添加快捷键", "shortcut_edit": "编辑快捷键", "shortcut_manage": "编辑", "shortcut_name": "名称", "shortcut_keys": "按键", "shortcut_pick": "选择按键",
+        "shortcut_move_up": "上移", "shortcut_move_down": "下移",
+        "shortcut_pick_hint": "最多选 4 个键，一起按下（Ctrl、⌘ 这些修饰键会自动放在前面）",
         "combo_ctrl_alt_del": "Ctrl + Alt + Del", "combo_alt_tab": "Alt + Tab 切换窗口", "combo_win": "Win 开始菜单",
         "combo_win_d": "Win + D 显示桌面", "combo_win_e": "Win + E 文件资源管理器", "combo_win_l": "Win + L 锁屏",
         "combo_alt_f4": "Alt + F4 关闭窗口", "combo_task_manager": "Ctrl + Shift + Esc 任务管理器", "combo_copy": "Ctrl + C 复制",
@@ -189,11 +207,32 @@ enum L {
         "problem_rate_limited": "尝试过于频繁，请稍后再试", "problem_host_busy": "对方当前连接的设备数已满",
         "problem_server_timeout": "服务器响应超时", "problem_host_offline": "对方已离线",
         "problem_host_key_changed": "对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对",
-        "problem_pairing_required": "第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页",
+        "problem_pairing_required": "第一次连接这台设备，需要配对码：电脑在对方 Airhand 的主页上，手机在对方 Airhand 的“共享本机”页",
         "problem_pairing_failed": "配对码不对，请核对对方显示的配对码",
         "problem_pairing_unavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
+        "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持",
+        // 远程终端（不传画面，见 Terminal/）
+        "terminal": "终端", "terminal_open": "打开终端（不传画面）",
+        "terminal_connect_hint": "终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）",
+        "terminal_live_card": "终端 · 点按回到终端", "terminal_opening": "正在打开终端…",
+        "terminal_exited": "终端里的程序已退出", "terminal_exited_code": "终端里的程序已退出（退出码 %d）",
+        "terminal_failed": "打不开终端", "terminal_restart": "重新打开终端",
+        "terminal_gap": "……断开期间的输出太多，有一段没有留住……", "terminal_new_shell": "（原来的终端已经不在了，这是一个新的终端）",
+        "terminal_expired": "原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……",
+        "terminal_redrawn": "（显示重新开始了，之前的输出不再显示）",
+        "terminal_font_smaller": "缩小字号", "terminal_font_larger": "放大字号", "terminal_font_size": "字号 %d",
+        "terminal_copy": "复制文字", "terminal_copy_hint": "选中要复制的部分，或者全部复制", "terminal_copy_all": "全部复制",
+        "terminal_copy_empty": "还没有可以复制的文字", "terminal_paste": "粘贴", "terminal_bottom": "回到最新的输出",
+        "terminal_minimize": "返回（终端保持打开）", "terminal_close": "关闭终端", "terminal_close_title": "关闭终端？",
+        "terminal_close_text": "“%@”上终端里正在运行的程序会随之结束。", "terminal_replace_title": "关闭现在的终端？",
+        "terminal_replace_text": "同一时间只能开一个终端。“%@”上终端里正在运行的程序会随之结束。",
+        "terminal_help": "上下滑动看前面的输出，双指捏合改字号，长按复制文字。快捷键栏上的 Ctrl、Alt 对下一个键有效（点两下锁定）。断线后自动重连，终端里的程序照常运行，重连后接着显示",
+        "terminal_error_unavailable": "对方开不了终端（%@）",
+        "terminal_error_no_user": "对方电脑上没有登录的用户（停在登录界面）：终端要以登录的用户的身份运行",
+        "terminal_error_too_many": "对方开的终端太多了，先关掉几个", "terminal_error_expired": "要接回的终端已经不在了",
+        "terminal_error_spawn_failed": "启动 shell 失败：%@",
         "problem_host_ended": "对方结束了会话", "problem_host_unresponsive": "对方无响应", "problem_kicked": "对方断开了你的连接",
         "problem_code_changed": "对方更换了控制码", "problem_session_ended": "会话已结束", "problem_no_session": "会话不存在",
         "problem_failed": "出错了：%@",
@@ -217,7 +256,7 @@ enum L {
         "last_connected": "Last connected %@", "session_active": "Connecting · tap to return", "session_live_card": "Remote session · tap to return",
         "setup_server_title": "Set up a server first", "setup_server_body": "Airhand connects devices through your own relay server. Enter its address in Settings to get started.",
         "go_settings": "Open Settings",
-        "pairing_title": "Enter the pairing code", "pairing_hint": "The 6-digit pairing code shown on the other device (in the Airhand tray menu on a computer, on the Share page on a phone). It remembers this device afterwards.",
+        "pairing_title": "Enter the pairing code", "pairing_hint": "The 6-digit pairing code shown on the other device (on Airhand's home page on a computer, on the Share page on a phone). It remembers this device afterwards.",
         "pairing_label": "Pairing code", "session_safety": "Safety code %@",
         "share_intro_title": "Let someone view this device", "share_intro_body": "Once you start sharing, others can see this device's screen and hear its sound by entering the control code and pairing code (needed only the first time) in Airhand. Only share them with people you trust.",
         "share_view_only": "iOS doesn't let other apps operate this device, so viewers can watch but not control.",
@@ -301,6 +340,18 @@ enum L {
         "privacy_unavailable_mac": "Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy & Security → Accessibility first (it's needed to block its keyboard and mouse)",
         "privacy_not_allowed": "The remote computer's settings don't allow privacy mode (privacy_mode in config.toml)",
         "privacy_note": "Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it",
+        "gamepads": "Gamepads", "gamepad_toggle": "Plug gamepads into the remote computer",
+        "gamepad_ready": "Each gamepad connected here shows up on the remote computer as an Xbox 360 controller. Games can make it vibrate",
+        "gamepad_no_driver_windows": "The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand",
+        "gamepad_no_driver_linux": "The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there",
+        "gamepad_no_permission": "Airhand on the remote computer can't use /dev/uinput: install Steam's controller rules (steam-devices) or add the udev rule from the Airhand docs",
+        "gamepad_failed": "The remote computer couldn't plug in a virtual gamepad (%@). It tries again when you use the gamepad",
+        "gamepad_unsupported": "The remote computer can't take gamepads", "gamepad_unsupported_mac": "The remote is a Mac: macOS doesn't allow virtual gamepads",
+        "gamepad_none": "Press a button on a gamepad connected to this device to use it", "gamepad_no_rumble": "Can't vibrate",
+        "gamepad_refused": "The gamepad isn't sent to the remote computer: %@",
+        "gamepad_screen": "On-screen gamepad (game keys)",
+        "gamepad_screen_off": "The on-screen gamepad isn't sent: Gamepads is turned off in the menu",
+        "gamepad_screen_unknown": "The on-screen gamepad isn't sent: Airhand on the remote computer is too old for gamepads, update it there",
         "view_only_host": "The remote is an iPhone / iPad: view only",
         "files_sent": "Put on the remote clipboard — paste it there", "files_received": "The remote copied %d items",
         "files_save": "Save to Files", "files_saved": "Saved to Files › On My iPhone › Airhand", "files_failed": "Couldn't save %@",
@@ -321,6 +372,7 @@ enum L {
         "game_tpl_shooter": "Shooter (WASD)", "game_tpl_shooter_desc": "Stick (push to the edge to sprint), fire (hold and drag to aim), aim, jump, crouch, reload, weapons 1–3",
         "game_tpl_skills": "Skills (MOBA / ARPG)", "game_tpl_skills_desc": "Q W E R, D F, items 1–4, B, Space; tap the picture to click",
         "game_tpl_arrows": "Arrow keys (platformers / emulators)", "game_tpl_arrows_desc": "Arrow-key stick, Z X C, Space, Enter, Esc",
+        "game_tpl_gamepad": "Gamepad (Xbox)", "game_tpl_gamepad_desc": "An on-screen Xbox 360 controller: both sticks, D-pad, A B X Y, LB RB LT RT, Back, Start. The remote computer needs to take gamepads",
         "game_tpl_blank": "Blank", "game_tpl_blank_desc": "Add your own buttons",
         "game_add": "Add", "game_layout_settings": "Layout settings", "game_edit_hint": "Drag to place · pinch to resize · tap to edit",
         "game_discard_title": "Discard changes?", "game_discard_text": "Changes to this layout won't be saved.", "game_discard": "Discard",
@@ -329,12 +381,17 @@ enum L {
         "game_look": "Drag to turn the view", "game_look_desc": "While held, e.g. aim while firing", "game_size": "Size",
         "game_stick_keys": "Directions", "game_sprint": "Extra key at the edge", "game_sprint_none": "None",
         "game_floating": "Start where you touch", "game_floating_desc": "No need to hit the center of the stick",
+        "game_pad_dpad": "D-pad", "game_pad_left_stick": "Left stick", "game_pad_right_stick": "Right stick",
+        "game_pad_note": "Gamepad controls go to a virtual Xbox 360 controller on the remote computer (like a gamepad connected here), so it needs to take gamepads (Windows: usbip-win2)",
         "game_opacity": "Opacity", "game_look_speed": "Look sensitivity", "game_haptics": "Vibrate on press",
         "game_pick_title": "Choose keys", "game_pick_combo": "Combination (up to 3 keys, pressed together in order)",
         "game_group_mouse": "Mouse", "game_group_common": "Common", "game_group_letters": "Letters", "game_group_digits": "Digits",
-        "game_group_function": "Function keys", "game_group_nav": "Navigation & editing", "game_group_symbols": "Symbols",
+        "game_group_function": "Function keys", "game_group_nav": "Navigation & editing", "game_group_symbols": "Symbols", "game_group_pad": "Gamepad (Xbox)",
         "game_mouse_left": "Left", "game_mouse_right": "Right", "game_mouse_middle": "Middle", "game_wheel_up": "Wheel ↑", "game_wheel_down": "Wheel ↓",
         "game_duplicate_item": "Duplicate", "game_empty_layout_hint": "No buttons yet — tap + above to add one", "game_tip": "Hold a button to hold its key; drag on empty space to turn the view when a game hides the cursor. Menu → Game controls → Edit layout to arrange them.",
+        "shortcut_add": "Add shortcut", "shortcut_edit": "Edit shortcut", "shortcut_manage": "Edit", "shortcut_name": "Name", "shortcut_keys": "Keys", "shortcut_pick": "Choose keys",
+        "shortcut_move_up": "Move up", "shortcut_move_down": "Move down",
+        "shortcut_pick_hint": "Choose up to 4 keys to press together (modifiers such as Ctrl and ⌘ go first automatically)",
         "combo_ctrl_alt_del": "Ctrl + Alt + Del", "combo_alt_tab": "Alt + Tab switch windows", "combo_win": "Win Start menu",
         "combo_win_d": "Win + D show desktop", "combo_win_e": "Win + E File Explorer", "combo_win_l": "Win + L lock",
         "combo_alt_f4": "Alt + F4 close window", "combo_task_manager": "Ctrl + Shift + Esc Task Manager", "combo_copy": "Ctrl + C copy",
@@ -364,11 +421,32 @@ enum L {
         "problem_rate_limited": "Too many attempts, try again later", "problem_host_busy": "The remote has too many connected devices",
         "problem_server_timeout": "The server didn't respond", "problem_host_offline": "The remote is offline",
         "problem_host_key_changed": "The remote's identity changed since last time: Airhand may have been reinstalled there, or someone is impersonating it. Once you're sure it was reinstalled, pair again with its current pairing code",
-        "problem_pairing_required": "First connection to this device: enter its pairing code (in the Airhand tray menu on a computer, on the Share page on a phone)",
+        "problem_pairing_required": "First connection to this device: enter its pairing code (on Airhand's home page on a computer, on the Share page on a phone)",
         "problem_pairing_failed": "Wrong pairing code — check the code shown on the other device",
         "problem_pairing_unavailable": "Pairing is paused on the remote (too many wrong codes): ask them to get a new pairing code",
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
+        "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand's Settings → This device), or it can't (phones)",
+        // Remote terminal (no screen, see Terminal/)
+        "terminal": "Terminal", "terminal_open": "Open a terminal (no screen)",
+        "terminal_connect_hint": "Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen",
+        "terminal_live_card": "Terminal · tap to return", "terminal_opening": "Opening the terminal…",
+        "terminal_exited": "The program in the terminal exited", "terminal_exited_code": "The program in the terminal exited (exit code %d)",
+        "terminal_failed": "Can't open the terminal", "terminal_restart": "Open the terminal again",
+        "terminal_gap": "… some output while disconnected was too much to keep …", "terminal_new_shell": "(The previous terminal is gone, this is a new one)",
+        "terminal_expired": "The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…",
+        "terminal_redrawn": "(The display restarted, earlier output isn't shown)",
+        "terminal_font_smaller": "Smaller text", "terminal_font_larger": "Larger text", "terminal_font_size": "Text size %d",
+        "terminal_copy": "Copy text", "terminal_copy_hint": "Select the part you want, or copy it all", "terminal_copy_all": "Copy all",
+        "terminal_copy_empty": "Nothing to copy yet", "terminal_paste": "Paste", "terminal_bottom": "Jump to the latest output",
+        "terminal_minimize": "Back (the terminal stays open)", "terminal_close": "Close terminal", "terminal_close_title": "Close the terminal?",
+        "terminal_close_text": "Programs running in the terminal on “%@” will end.", "terminal_replace_title": "Close the open terminal?",
+        "terminal_replace_text": "Only one terminal can be open at a time. Programs running in the terminal on “%@” will end.",
+        "terminal_help": "Swipe to scroll back, pinch to change the text size, long-press to copy text. Ctrl and Alt on the key bar apply to the next key (tap twice to lock). If the connection drops it reconnects by itself: the programs keep running and the output catches up",
+        "terminal_error_unavailable": "The remote computer can't open a terminal (%@)",
+        "terminal_error_no_user": "Nobody is signed in on the remote computer (it's at the sign-in screen): the terminal runs as the signed-in user",
+        "terminal_error_too_many": "Too many terminals are open on the remote computer, close some first", "terminal_error_expired": "The terminal to resume is gone",
+        "terminal_error_spawn_failed": "Couldn't start the shell: %@",
         "problem_host_ended": "The remote ended the session", "problem_host_unresponsive": "The remote isn't responding", "problem_kicked": "The remote disconnected you",
         "problem_code_changed": "The remote changed its control code", "problem_session_ended": "The session ended", "problem_no_session": "No such session",
         "problem_failed": "Something went wrong: %@",
@@ -377,6 +455,17 @@ enum L {
 
 /// 问题、提示的文字（与 Android 的 Messages.kt 相同的规则）
 enum Messages {
+    /// 远程终端开不了的原因（Rust 的 `TermError`，不认识的当作 unavailable）
+    static func termError(_ error: String, detail: String?) -> String {
+        switch error {
+        case "noUser": return L.t("terminal_error_no_user")
+        case "tooMany": return L.t("terminal_error_too_many")
+        case "expired": return L.t("terminal_error_expired")
+        case "spawnFailed": return L.t("terminal_error_spawn_failed", detail ?? "—")
+        default: return L.t("terminal_error_unavailable", detail ?? "—")
+        }
+    }
+
     static func problem(_ p: Problem) -> String {
         let d = p.detail ?? ""
         switch p.kind {
@@ -398,6 +487,7 @@ enum Messages {
         case "pairingUnavailable": return L.t("problem_pairing_unavailable")
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
+        case "terminalUnavailable": return L.t("problem_terminal_unavailable")
         case "hostEnded": return L.t("problem_host_ended")
         case "hostUnresponsive": return L.t("problem_host_unresponsive")
         case "kicked": return L.t("problem_kicked")

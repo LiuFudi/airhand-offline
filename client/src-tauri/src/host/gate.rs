@@ -92,13 +92,20 @@ impl DesktopGate {
     /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
     pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
         self.hub.send_modify(|s| {
+            // A reconnect from the same controller key replaces its previous session entry.
+            // Desktop and terminal sessions from the same controller remain separate rows.
+            s.host
+                .controllers
+                .retain(|c| !(c.key == a.key && c.terminal == a.terminal));
             s.host.controllers.push(crate::status::Controller {
                 session_id,
+                key: a.key,
                 peer: airhand_proto::signal::Peer {
                     name: a.name.clone(),
                     ip,
                 },
                 safety: Some(a.safety.clone()),
+                terminal: a.terminal,
             });
         });
     }
@@ -115,6 +122,11 @@ impl Gate for DesktopGate {
 
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
+    }
+
+    /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
+    fn terminal(&self) -> bool {
+        super::terminal::allowed()
     }
 }
 

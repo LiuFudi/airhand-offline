@@ -57,6 +57,9 @@ export class VideoPlayer {
   private level: EnhanceLevel = "off";
   /** 增强的结果画不上去（浏览器不支持把 WebGL 的 canvas 画到 2D canvas 上）：之后不再增强 */
   private enhanceBroken = false;
+  /** 连续解码队列积压的次数：软件 AV1/HEVC 跟不上时自动降级，而不是反复卡在 20fps */
+  private pressureHits = 0;
+  private pressureAt = 0;
 
   constructor(options: VideoOptions) { this.options = options; }
 
@@ -168,7 +171,15 @@ export class VideoPlayer {
       this.unsupported(this.codec);
       return;
     }
-    if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
+    if (decoder.decodeQueueSize > 8) {
+      this.noteDecodePressure();
+      return;
+    }
+    // 已经解码一段时间仍然远慢于一帧的预算：同样按“本机不适合该编码”处理。
+    if (this.decoded >= 90 && this.decodeAvg > 80) {
+      this.noteDecodePressure(true);
+      return;
+    }
     if (this.avc && !v.key) data = annexBToAvc(data).data;
     this.chunks++;
     const timestamp = v.seq * 1000;
@@ -181,11 +192,31 @@ export class VideoPlayer {
     }
   }
 
+  /** 解码持续积压：先重新同步；同一编码短时间内出现三次就通知会话自动换编码 */
+  private noteDecodePressure(immediate = false) {
+    const now = performance.now();
+    if (now - this.pressureAt > 5_000) this.pressureHits = 0;
+    this.pressureAt = now;
+    this.pressureHits++;
+    if (immediate || this.pressureHits >= 3) {
+      this.pressureHits = 0;
+      console.warn(`decoder ${this.codec} can not keep up, switching format`);
+      this.unsupported(this.codec);
+      return;
+    }
+    this.reset();
+    this.options.requestKeyframe();
+  }
+
   private configure(kind: Codec, codec: string, width: number, height: number, key: string, description?: Uint8Array): boolean {
     const old = this.decoder;
     this.decoder = null;
     if (old && old.state !== "closed") old.close();
     this.pending.clear();
+    if (this.codec !== kind) {
+      this.pressureHits = 0;
+      this.pressureAt = 0;
+    }
     this.codec = kind;
     this.avc = description !== undefined;
     this.chunks = this.decoded = 0;
@@ -207,7 +238,7 @@ export class VideoPlayer {
       });
       this.decoder = decoder;
       decoder.configure({ codec, codedWidth: width, codedHeight: height, optimizeForLatency: true,
-        hardwareAcceleration: "no-preference", ...(description ? { description } : {}) });
+        hardwareAcceleration: "prefer-hardware", ...(description ? { description } : {}) });
       this.configKey = key;
       this.waitKey = false;
       return true;

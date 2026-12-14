@@ -6,8 +6,10 @@ import {
   MAX_DEVICES,
   deviceTitle,
   forgetDevice,
+  isLanTarget,
   matchDevice,
   patchDevice,
+  primaryLanAddress,
   relativeTime,
   remember,
   renameDevice,
@@ -112,4 +114,20 @@ test("多久以前", () => {
   assert.equal(relativeTime(now - 26 * 3600_000, now, "en"), "yesterday");
   assert.equal(relativeTime(now - 3 * 86400_000, now, "zh-CN"), "3天前");
   assert.equal(relativeTime(0, now, "en"), "");
+});
+
+test("离线局域网设备记住 IP 和认证码，也能识别旧版记录", () => {
+  let list = remember([], { ...seen("192.168.100.169:4433", "OFFICE-PC"), authCode: "482913" }, 1);
+  assert.equal(list[0].authCode, "482913");
+  assert.ok(isLanTarget(list[0].code));
+  assert.ok(!isLanTarget("482913"));
+  list = remember(list, { ...seen("192.168.100.169:4433"), authCode: null }, 2);
+  assert.equal(list[0].authCode, "482913", "认证码没重输时沿用上次的");
+});
+
+test("本机 IP 优先显示私有 IPv4", () => {
+  assert.equal(primaryLanAddress(["[fd00::20]:4434", "172.20.1.5:4434", "192.168.1.10:4434"]), "192.168.1.10:4434");
+  assert.equal(primaryLanAddress(["169.254.1.2:4434", "10.0.0.8:4434"]), "10.0.0.8:4434");
+  assert.equal(primaryLanAddress(["[fd00::20]:4434"]), "[fd00::20]:4434");
+  assert.equal(primaryLanAddress([]), null);
 });

@@ -68,9 +68,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
+import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.ConnectionTarget
+import app.airhand.android.core.NetworkMode
 import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
@@ -115,16 +118,22 @@ private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val server by app.controller.server.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    val networkMode = settings.networkMode
     val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var lanAddress by remember { mutableStateOf("") }
+    var lanAuth by remember { mutableStateOf("") }
     val firstKey = remember { FocusRequester() }
     var opened by remember { mutableStateOf<RemoteSession?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     // 对方要配对码（或者对方的身份变了，要重新配对）：数字键盘输入的是这个控制码的配对码
     var pairingFor by remember { mutableStateOf<String?>(null) }
+    var pairingMode by remember { mutableStateOf(NetworkMode.ONLINE) }
+    var pairingAuth by remember { mutableStateOf<String?>(null) }
     // 每台设备卡片的焦点：删掉一台之后把焦点放到旁边那一台上（不然焦点丢了，遥控器按不动）
     val cardFocus = remember { HashMap<String, FocusRequester>() }
     var refocus by remember { mutableStateOf<String?>(null) }
@@ -141,6 +150,8 @@ private fun TvHome(onSettings: () -> Unit) {
                 error = Messages.problem(ctx, phase.reason)
                 if (phase.reason.needsPairing) {
                     pairingFor = s.code
+                    pairingMode = s.networkMode
+                    pairingAuth = s.authCode
                     code = ""
                 }
                 app.endSession(s)
@@ -152,26 +163,45 @@ private fun TvHome(onSettings: () -> Unit) {
     val busy = phase is RemoteSession.Phase.Connecting
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
-    fun connect(c: String) {
+    fun switchMode(mode: NetworkMode) {
+        if (mode == networkMode) return
+        app.updateSettings { it.copy(networkMode = mode) }
+        code = ""
+        lanAddress = ""
+        lanAuth = ""
+        error = null
+    }
+
+    fun connect(c: String, mode: NetworkMode = networkMode, auth: String? = null) {
         // 输入的是配对码：带着它连刚才那台
         pairingFor?.let { target ->
             if (c.length != 6) return
             pairingFor = null
             error = null
             code = ""
-            app.startSession(target, viewOnly = true, pairing = c)
+            app.startSession(
+                target,
+                viewOnly = true,
+                pairing = c.takeIf { pairingMode == NetworkMode.ONLINE },
+                networkMode = pairingMode,
+                authCode = c.takeIf { pairingMode == NetworkMode.OFFLINE } ?: pairingAuth,
+            )
             return
         }
-        val parsed = Code.parse(c) ?: run {
-            error = ctx.getString(R.string.problem_invalid_code)
+        val parsed = ConnectionTarget.parse(mode, c) ?: run {
+            error = ctx.getString(if (mode == NetworkMode.OFFLINE) R.string.lan_address_invalid else R.string.problem_invalid_code)
+            return
+        }
+        if (mode == NetworkMode.OFFLINE && auth?.length != 6) {
+            error = ctx.getString(R.string.lan_auth_invalid)
             return
         }
         error = null
-        app.startSession(parsed, viewOnly = true)
+        app.startSession(parsed, viewOnly = true, networkMode = mode, authCode = auth)
     }
 
     fun type(d: Char) {
-        if (busy || code.length >= 6) return
+        if (busy || code.length >= 6 || (networkMode == NetworkMode.OFFLINE && pairingFor == null)) return
         error = null
         code += d
         if (code.length == 6) connect(code)
@@ -181,6 +211,7 @@ private fun TvHome(onSettings: () -> Unit) {
     // 在输配对码：返回键放弃，变回输控制码
     BackHandler(enabled = pairingFor != null && session == null) {
         pairingFor = null
+        pairingAuth = null
         code = ""
         error = null
     }
@@ -246,54 +277,103 @@ private fun TvHome(onSettings: () -> Unit) {
                 maxLines = 1,
             )
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (i in 0 until 6) {
-                    if (i == 3) Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .size(width = 50.dp, height = 56.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            .border(
-                                2.dp,
-                                if (error != null) MaterialTheme.colorScheme.error else if (i == code.length) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                RoundedCornerShape(12.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-                    }
+            if (pairingFor == null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvKey(
+                        stringResource(R.string.network_relay),
+                        accent = networkMode == NetworkMode.ONLINE,
+                        wide = true,
+                    ) { switchMode(NetworkMode.ONLINE) }
+                    TvKey(
+                        stringResource(R.string.network_lan),
+                        accent = networkMode == NetworkMode.OFFLINE,
+                        wide = true,
+                    ) { switchMode(NetworkMode.OFFLINE) }
                 }
-                if (busy) {
-                    Spacer(Modifier.width(20.dp))
-                    CircularProgressIndicator(Modifier.size(32.dp))
-                }
+                Spacer(Modifier.height(10.dp))
             }
-            Text(
-                error ?: "",
-                color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier.padding(top = 6.dp).height(22.dp),
-            )
-            Spacer(Modifier.height(6.dp))
-            // 数字键盘
-            val rows = listOf("123", "456", "789")
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                rows.forEachIndexed { r, row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEachIndexed { c, d ->
-                            TvKey(d.toString(), if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier) { type(d) }
+            if (networkMode == NetworkMode.OFFLINE && pairingFor == null) {
+                OutlinedTextField(
+                    value = lanAddress,
+                    onValueChange = { lanAddress = it; error = null },
+                    label = { Text(stringResource(R.string.lan_address)) },
+                    placeholder = { Text("192.168.1.10:4434") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth().focusRequester(firstKey),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = lanAuth,
+                    onValueChange = { lanAuth = it.filter(Char::isDigit).take(6); error = null },
+                    label = { Text(stringResource(R.string.lan_auth_code)) },
+                    supportingText = { Text(stringResource(R.string.lan_auth_hint)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                TvKey(
+                    stringResource(R.string.connect),
+                    accent = true,
+                    enabled = !busy && lanAddress.isNotBlank() && lanAuth.length == 6,
+                    wide = true,
+                ) { connect(lanAddress, NetworkMode.OFFLINE, lanAuth) }
+                Text(
+                    error ?: "",
+                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (i in 0 until 6) {
+                        if (i == 3) Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier
+                                .size(width = 50.dp, height = 56.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                .border(
+                                    2.dp,
+                                    if (error != null) MaterialTheme.colorScheme.error else if (i == code.length) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    RoundedCornerShape(12.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(code.getOrNull(i)?.toString() ?: "", fontFamily = Mono, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                    if (busy) {
+                        Spacer(Modifier.width(20.dp))
+                        CircularProgressIndicator(Modifier.size(32.dp))
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvKey(icon = Icons.AutoMirrored.Outlined.Backspace) { code = code.dropLast(1); error = null }
-                    TvKey("0") { type('0') }
-                    TvKey(stringResource(R.string.connect), accent = true, enabled = code.length == 6 && !busy, wide = true) { connect(code) }
+                Text(
+                    error ?: "",
+                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 6.dp).height(22.dp),
+                )
+                Spacer(Modifier.height(6.dp))
+                val rows = listOf("123", "456", "789")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEachIndexed { r, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEachIndexed { c, d ->
+                                TvKey(d.toString(), if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier) { type(d) }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvKey(icon = Icons.AutoMirrored.Outlined.Backspace) { code = code.dropLast(1); error = null }
+                        TvKey("0") { type('0') }
+                        TvKey(stringResource(R.string.connect), accent = true, enabled = code.length == 6 && !busy, wide = true) { connect(code) }
+                    }
                 }
             }
-        }
 
+        }
         Spacer(Modifier.width(56.dp))
 
         // 右：最近连接
@@ -321,7 +401,7 @@ private fun TvHome(onSettings: () -> Unit) {
                             modifier = Modifier.weight(1f).focusRequester(focus),
                             onDelete = { deleting = d },
                         ) {
-                            if (waitingCode == d.code) app.endSession() else connect(d.code)
+                            if (waitingCode == d.code) app.endSession() else connect(d.code, d.networkMode, d.authCode)
                         }
                         Spacer(Modifier.width(14.dp))
                         TvKey(icon = Icons.Outlined.DeleteOutline) { deleting = d }
@@ -529,6 +609,18 @@ private fun TvSettings(onBack: () -> Unit) {
         )
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvKey(stringResource(R.string.server_restore_official), wide = true) {
+                server = BuildConfig.DEFAULT_SERVER
+                fp = BuildConfig.DEFAULT_SERVER_FP
+                app.updateSettings {
+                    it.copy(
+                        server = BuildConfig.DEFAULT_SERVER,
+                        fingerprint = BuildConfig.DEFAULT_SERVER_FP,
+                        trustedServer = "",
+                        trustedFp = "",
+                    )
+                }
+            }
             TvKey(stringResource(R.string.save), accent = true, enabled = serverOk && fpError == null, wide = true) {
                 app.updateSettings {
                     // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）

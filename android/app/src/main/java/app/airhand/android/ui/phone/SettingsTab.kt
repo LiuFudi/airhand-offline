@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -81,6 +82,7 @@ import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
+import app.airhand.android.core.NetworkMode
 import app.airhand.android.core.Preset
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
@@ -267,8 +269,23 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     )
                 }
                 SettingsCategory.NETWORK_DEVICE -> {
+                    SectionTitle(stringResource(R.string.network_mode))
+                    Item(Icons.Outlined.Wifi, stringResource(R.string.network_mode), networkModeName(s.networkMode)) { dialog = "networkMode" }
+                    Text(
+                        stringResource(R.string.network_mode_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 8.dp),
+                    )
                     SectionTitle(stringResource(R.string.settings_server))
                     Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
+                    Item(
+                        Icons.Outlined.Refresh,
+                        stringResource(R.string.server_restore_official),
+                        stringResource(R.string.server_restore_official_desc),
+                        enabled = s.server != BuildConfig.DEFAULT_SERVER ||
+                            s.fingerprint.isNotBlank() || s.trustedFp.isNotBlank(),
+                    ) { dialog = "resetServer" }
                     val learned = s.learnedFp
                     Item(
                         Icons.Outlined.VerifiedUser,
@@ -341,6 +358,39 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     }
 
     when (dialog) {
+        "networkMode" -> ChoiceDialog(
+            title = stringResource(R.string.network_mode),
+            options = NetworkMode.entries,
+            selected = s.networkMode,
+            label = { m ->
+                Column {
+                    Text(networkModeName(m))
+                    Text(networkModeDesc(m), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { m ->
+                dialog = null
+                app.updateSettings { it.copy(networkMode = m) }
+            },
+        )
+        "resetServer" -> ConfirmDialog(
+            title = stringResource(R.string.server_restore_official),
+            text = stringResource(R.string.server_restore_official_confirm, BuildConfig.DEFAULT_SERVER),
+            confirm = stringResource(R.string.server_restore_official),
+            onDismiss = { dialog = null },
+            onConfirm = {
+                dialog = null
+                app.updateSettings {
+                    it.copy(
+                        server = BuildConfig.DEFAULT_SERVER,
+                        fingerprint = BuildConfig.DEFAULT_SERVER_FP,
+                        trustedServer = "",
+                        trustedFp = "",
+                    )
+                }
+            },
+        )
         "server" -> EditTextDialog(
             title = stringResource(R.string.server_address),
             initial = s.server,
@@ -729,6 +779,22 @@ fun presetDesc(p: Preset): String = stringResource(
     },
 )
 
+
+@Composable
+fun networkModeName(m: NetworkMode): String = stringResource(
+    when (m) {
+        NetworkMode.ONLINE -> R.string.network_relay
+        NetworkMode.OFFLINE -> R.string.network_lan
+    },
+)
+
+@Composable
+fun networkModeDesc(m: NetworkMode): String = stringResource(
+    when (m) {
+        NetworkMode.ONLINE -> R.string.network_relay_desc
+        NetworkMode.OFFLINE -> R.string.network_lan_desc
+    },
+)
 
 @Composable
 fun touchModeName(m: TouchMode): String = stringResource(

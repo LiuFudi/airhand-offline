@@ -6,6 +6,15 @@ rustflags = ["-C", "target-feature=+crt-static"]
 rustflags = ["-C", "target-feature=+crt-static"]
 
 # 用 CMake 构建的 C 依赖（libopus）同样使用静态运行时（/MT），见 cmake/msvc-static-crt.cmake
+# GNU toolchain: prefer static CRT/libgcc/libstdc++. Some MinGW linkers still emit dynamic
+# imports, so the Windows bundle also ships the matching runtime DLLs as a fallback.
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+  "-C", "target-feature=+crt-static",
+  "-C", "link-arg=-static-libgcc",
+  "-C", "link-arg=-static-libstdc++",
+]
+
 [env]
 CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc = { value = "cmake/msvc-static-crt.cmake", relative = true }
 CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc = { value = "cmake/msvc-static-crt.cmake", relative = true }

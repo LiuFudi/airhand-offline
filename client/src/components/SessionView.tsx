@@ -1,16 +1,39 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
-import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
+import { api, MOUSE_MODES, type ControllerDisplay, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
-import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
+import { gamepads } from "../lib/gamepad";
+import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
+import {
+  PRIVACY_REFRESH_RATES,
+  PRIVACY_RESOLUTIONS,
+  controllerResolution,
+  detectControllerScreen,
+  loadPrivacySelection,
+  privacyScreenForSelection,
+  savePrivacySelection,
+  type PrivacyRefreshChoice,
+  type PrivacyResolutionChoice,
+  type PrivacySelection,
+} from "../lib/privacy-screen";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
-import { store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
   IconChevron,
   IconClipboard,
+  IconController,
   IconCpu,
   IconExpand,
   IconFit,
@@ -24,7 +47,6 @@ import {
   IconPopIn,
   IconPopOut,
   IconPower,
-  IconRefresh,
   IconShield,
   IconShieldOff,
   IconShrink,
@@ -34,6 +56,7 @@ import {
   IconWarn,
 } from "./Icons";
 import { Popover } from "./Popover";
+import { SessionOverlay } from "./SessionOverlay";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
@@ -44,6 +67,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
     const el = ref.current!;
     s.attach(el);
     s.setInteractive(interactive);
+    s.screen.tabIndex = interactive ? 0 : -1;
     if (interactive) s.focus();
     return () => {
       s.setInteractive(false);
@@ -99,7 +123,19 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
+type Menu =
+  | null
+  | "quality"
+  | "mouse"
+  | "scale"
+  | "keys"
+  | "display"
+  | "clipboard"
+  | "audio"
+  | "mic"
+  | "privacy"
+  | "gamepad"
+  | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -168,16 +204,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // 这里接着的手柄（接上、拔掉时刷新）
+  useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
+  const pads = gamepads.pads;
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
-  // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
-  const [pairing, setPairing] = useState("");
-  const needsPairing =
-    s.state === "closed" &&
-    (s.closedReason?.kind === "pairingRequired" ||
-      s.closedReason?.kind === "pairingFailed" ||
-      s.closedReason?.kind === "pairingUnavailable" ||
-      s.closedReason?.kind === "hostKeyChanged");
   const toolbarRef = useRef<HTMLElement>(null);
   const revealed = useToolbarReveal(immersive, toolbarRef);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
@@ -241,6 +272,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <button
                 className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`}
                 title={t("session.switchSession")}
+                aria-expanded={menu === "sessions"}
                 onClick={() => toggleMenu("sessions")}
               >
                 <span className={`dot ${s.state}`} />
@@ -252,7 +284,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ) : (
             <div className="addr-title">
               <span className={`dot ${s.state}`} />
-              <span className="host">{title}</span>
+              <h1 className="host">{title}</h1>
             </div>
           )}
           <span
@@ -266,6 +298,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {live ? (
               <>
                 <span>{Math.round(st.fps)} fps</span>
+                {st.decodeMs > 0 && (
+                  <span className="muted" title={t("session.decodeTitle")}>
+                    {t("session.decode", { ms: Math.round(st.decodeMs) })}
+                  </span>
+                )}
                 <span>{fmtKbps(st.kbps)}</span>
                 <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
                 {st.width > 0 && (
@@ -301,7 +338,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         <div className="tb-right">
           {s.displays.length > 1 && (
             <div className="menu-anchor">
-              <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
+              <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
                 <IconMonitor size={17} />
                 <span>
                   {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
@@ -342,6 +379,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                           <button
                             className="dd-icon"
                             title={popped ? t("session.popIn") : t("session.popOut")}
+                            aria-label={popped ? t("session.popIn") : t("session.popOut")}
                             onClick={() => {
                               if (popped) {
                                 s.dockDisplay(d.index);
@@ -388,7 +426,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}>
+            <button className="tb-btn" aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
               <IconSliders size={17} />
               <span>{t("session.quality")}</span>
             </button>
@@ -396,7 +434,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
 
           <div className="menu-anchor">
-            <button className={`tb-btn icon ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
+            <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
+              aria-label={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
             </button>
             {menu === "keys" && (
@@ -453,8 +492,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           <div className="menu-anchor">
             <button
-              className={`tb-btn icon ${menu === "clipboard" ? "on" : ""}`}
+              className="tb-btn icon" aria-expanded={menu === "clipboard"}
               title={t("session.clipboard")}
+              aria-label={t("session.clipboard")}
               onClick={() => toggleMenu("clipboard")}
             >
               <IconClipboard size={17} />
@@ -496,8 +536,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
           <div className="menu-anchor">
             <button
-              className={`tb-btn icon ${menu === "audio" ? "on" : ""}`}
+              className="tb-btn icon" aria-expanded={menu === "audio"}
               title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
+              aria-label={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
               onClick={() => toggleMenu("audio")}
             >
               {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
@@ -542,8 +583,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "mic" ? "on" : ""}`}
+                className="tb-btn icon" aria-expanded={menu === "mic"}
                 title={s.micLive ? t("session.micOn") : t("session.mic")}
+                aria-label={s.micLive ? t("session.micOn") : t("session.mic")}
                 onClick={() => toggleMenu("mic")}
               >
                 {s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}
@@ -571,8 +613,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "privacy" || privacyActive(s) ? "on" : ""}`}
+                className={`tb-btn icon ${privacyActive(s) ? "on" : ""}`} aria-expanded={menu === "privacy"}
                 title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
+                aria-label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
                 onClick={() => toggleMenu("privacy")}
               >
                 {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
@@ -583,26 +626,52 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
               </button>
               {menu === "privacy" && (
+                <PrivacyMenu s={s} onClose={closeMenu} />
+              )}
+            </div>
+          )}
+          {s.gamepadState !== null && pads.length > 0 && (
+            // 手柄：对方说了它能不能接、这里也接着手柄（浏览器在手柄上按过键之后才说）时才显示
+            <div className="menu-anchor">
+              <button
+                className="tb-btn icon" aria-expanded={menu === "gamepad"}
+                title={s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")}
+                aria-label={s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")}
+                onClick={() => toggleMenu("gamepad")}
+              >
+                <IconController size={17} />
+                {s.gamepadEnabled && s.gamepadState !== "ready" ? (
+                  <span className="tb-dot warn" />
+                ) : (
+                  s.gamepadSendable && <span className="tb-dot" />
+                )}
+              </button>
+              {menu === "gamepad" && (
                 <Dropdown onClose={closeMenu} className="audio-menu">
-                  <label className={`dd-item toggle ${privacyUsable(s) ? "" : "disabled"}`}>
+                  <label className="dd-item toggle">
                     <span>
-                      {t("privacy.toggle")}
-                      <span className="muted small block">{privacyHint(s)}</span>
+                      {t("gamepad.send")}
+                      <span className="muted small block">
+                        {gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}
+                      </span>
                     </span>
                     <input
                       type="checkbox"
                       className="switch"
-                      checked={privacyActive(s)}
-                      disabled={!privacyUsable(s)}
-                      onChange={(e) => s.setPrivacy(e.target.checked)}
+                      checked={s.gamepadEnabled}
+                      onChange={(e) => s.setGamepadEnabled(e.target.checked)}
                     />
                   </label>
-                  {privacyUsable(s) && (
-                    <>
-                      <div className="dd-sep" />
-                      <div className="dd-foot muted small">{t("privacy.note")}</div>
-                    </>
-                  )}
+                  <div className="dd-sep" />
+                  <div className="dd-foot muted small">{t("gamepad.pads")}</div>
+                  {pads.map((p) => (
+                    <div key={p.pad} className="dd-foot small">
+                      {t("gamepad.pad", { n: p.pad + 1, name: p.name })}
+                      {!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}
+                    </div>
+                  ))}
+                  <div className="dd-sep" />
+                  <div className="dd-foot muted small">{t("gamepad.note")}</div>
                 </Dropdown>
               )}
             </div>
@@ -611,8 +680,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`}
+                className={`tb-btn icon ${s.mouseMode === "game" ? "on" : ""}`} aria-expanded={menu === "mouse"}
                 title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
+                aria-label={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })}
                 onClick={() => toggleMenu("mouse")}
               >
                 <MouseIcon size={17} />
@@ -622,8 +692,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           <div className="menu-anchor">
             <button
-              className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
+              className={`tb-btn icon ${s.scaleMode === "native" ? "on" : ""}`} aria-expanded={menu === "scale"}
               title={t("scale.title")}
+              aria-label={t("scale.title")}
               onClick={() => toggleMenu("scale")}
             >
               <IconFit size={17} />
@@ -633,12 +704,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <button
             className={`tb-btn icon ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
+            aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
             onClick={fullscreen}
           >
             {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
           </button>
           <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
+          <button
+            className="tb-btn icon danger"
+            title={t("session.disconnect")}
+            aria-label={t("session.disconnect")}
+            onClick={() => closeTab(s.id)}
+          >
             <IconPower size={17} />
           </button>
         </div>
@@ -667,74 +744,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
         <CanvasHost s={s} interactive={s.state === "live"} />
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
-        {s.state !== "live" && (
-          <div className="stage-overlay">
-            {s.state === "closed" ? (
-              <div className="overlay-card">
-                <IconWarn size={28} />
-                <div className="overlay-title">{s.retries > 0 ? t("session.reconnectFailed") : t("session.lost")}</div>
-                <div className="muted">{s.closedReason ? problemText(s.closedReason) : t("session.ended")}</div>
-                {needsPairing && (
-                  <input
-                    className="pairing-input"
-                    value={pairing}
-                    inputMode="numeric"
-                    autoComplete="off"
-                    placeholder="000 000"
-                    aria-label={t("connect.pairing")}
-                    autoFocus
-                    onChange={(e) => setPairing(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && pairing.length === 6) s.pairWith(pairing);
-                    }}
-                  />
-                )}
-                <div className="overlay-actions">
-                  {needsPairing ? (
-                    <button className="primary-btn small" disabled={pairing.length !== 6} onClick={() => s.pairWith(pairing)}>
-                      <IconRefresh size={16} />
-                      {t("session.pairAndReconnect")}
-                    </button>
-                  ) : (
-                    <button className="primary-btn small" onClick={() => s.reconnect()}>
-                      <IconRefresh size={16} />
-                      {t("session.reconnect")}
-                    </button>
-                  )}
-                  <button className="ghost-btn" onClick={() => closeTab(s.id)}>
-                    {t("session.close")}
-                  </button>
-                </div>
-              </div>
-            ) : s.state === "waiting" ? (
-              <div className="overlay-card">
-                <span className="spinner large" />
-                <div className="overlay-title">{t("session.waiting")}</div>
-                <div className="muted small">{t("session.waitingHint")}</div>
-                <div className="overlay-actions">
-                  <button className="ghost-btn" onClick={() => closeTab(s.id)}>
-                    {t("session.close")}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="overlay-card">
-                <span className="spinner large" />
-                <div className="overlay-title">
-                  {s.state === "reconnecting" ? t("session.reconnecting") : t("session.connecting")}
-                </div>
-                {s.closedReason && <div className="muted small">{problemText(s.closedReason)}</div>}
-                {s.retries > 0 && <div className="muted small">{t("session.attempt", { n: s.retries })}</div>}
-              </div>
-            )}
-          </div>
-        )}
+        {!live && <SessionOverlay key={s.state} s={s} />}
 
         {s.notice && (
-          <div className="notice" onClick={() => s.dismissNotice()}>
+          <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>
             <IconWarn size={16} />
             <span>{noticeText(s.notice)}</span>
-          </div>
+          </button>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
@@ -761,7 +777,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
           </div>
         )}
-        {toast && <div className="toast">{toast}</div>}
+        {toast && <div className="toast" role="status">{toast}</div>}
       </div>
     </div>
   );
@@ -882,14 +898,17 @@ function micProblem(s: RemoteSession): boolean {
 
 function micHint(s: RemoteSession): string {
   if (s.micError !== null) return t(`mic.local.${s.micError}` as const);
-  const device = s.hostPlatform === "windows" ? "Steam Streaming Microphone" : "Airhand Microphone";
+  const device = "Airhand Microphone";
   switch (s.micState) {
+    case "noDriver":
+      return t("mic.noDriver");
+    case "preparing":
+      return t("mic.preparing");
+    // 旧版本的 Windows 被控端（用 Steam Streaming Microphone）才会说的
     case "noDevice":
       return t("mic.noDevice");
     case "steamMissing":
       return t("mic.steamMissing");
-    case "preparing":
-      return s.hostPlatform === "windows" ? t("mic.preparingSteam") : t("mic.preparing");
     case "setupFailed":
       return t("mic.setupFailed", { detail: s.micDetail ?? "—" });
     case "busy":
@@ -932,6 +951,138 @@ function privacyHint(s: RemoteSession): string {
   }
 }
 
+function PrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+  const t = useT();
+  const windows = s.hostPlatform === "windows";
+  const [selection, setSelection] = useState<PrivacySelection>(loadPrivacySelection);
+  const [controller, setController] = useState(() => controllerResolution());
+  const [detecting, setDetecting] = useState(false);
+  const needsDetection = selection.resolution === "controller" || selection.refresh === "controller";
+
+  useEffect(() => {
+    if (!windows || !needsDetection) return;
+    let live = true;
+    setDetecting(true);
+    void (async () => {
+      let displays: readonly ControllerDisplay[] | null = null;
+      try {
+        displays = await api.controllerDisplays?.() ?? null;
+      } catch {
+        // Native display lookup failed; privacy-screen falls back to WebView metrics.
+      }
+      return detectControllerScreen(displays);
+    })().then((mode) => {
+      if (!live) return;
+      setController(mode);
+      const selected = privacyScreenForSelection(selection, mode);
+      if (selected && privacyActive(s)) s.setPrivacyScreen(selected);
+    }).finally(() => {
+      if (live) setDetecting(false);
+    });
+    return () => {
+      live = false;
+    };
+  }, [needsDetection, selection, windows, s]);
+
+  const selected = privacyScreenForSelection(selection, controller);
+  const update = (next: PrivacySelection) => {
+    setSelection(next);
+    savePrivacySelection(next);
+    const mode = privacyScreenForSelection(next, controller);
+    if (mode && privacyActive(s)) s.setPrivacyScreen(mode);
+  };
+  const chooseResolution = (resolution: PrivacyResolutionChoice) => update({ ...selection, resolution });
+  const chooseRefresh = (refresh: PrivacyRefreshChoice) => update({ ...selection, refresh });
+
+  return (
+    <Dropdown onClose={onClose} className="audio-menu privacy-menu">
+      <label className={`dd-item toggle ${privacyUsable(s) && (!windows || selected) ? "" : "disabled"}`}>
+        <span>
+          {t("privacy.toggle")}
+          <span className="muted small block">{privacyHint(s)}</span>
+        </span>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={privacyActive(s)}
+          disabled={!privacyUsable(s) || (windows && !selected)}
+          onChange={(e) => s.setPrivacy(e.target.checked, selected)}
+        />
+      </label>
+      {windows && privacyUsable(s) && (
+        <>
+          <div className="dd-sep" />
+          <div className="privacy-columns">
+            <div className="privacy-column">
+          <div className="dd-title pop-title">{t("privacy.resolution")}</div>
+          <label className="dd-item mode privacy-mode-option">
+            <span>
+              {t("privacy.controllerMode")}
+              <span className="muted small block">
+                {controller.width} × {controller.height}{detecting && selection.resolution === "controller" ? ` · ${t("privacy.detecting")}` : ""}
+              </span>
+            </span>
+            <input
+              type="radio"
+              name={`privacy-resolution-${s.id}`}
+              checked={selection.resolution === "controller"}
+              onChange={() => chooseResolution("controller")}
+            />
+          </label>
+          {PRIVACY_RESOLUTIONS.map((preset) => (
+            <label key={preset.id} className="dd-item mode privacy-mode-option">
+              <span>{preset.label}</span>
+              <input
+                type="radio"
+                name={`privacy-resolution-${s.id}`}
+                checked={selection.resolution === preset.id}
+                onChange={() => chooseResolution(preset.id)}
+              />
+            </label>
+          ))}
+            </div>
+            <div className="privacy-column">
+          <div className="dd-title pop-title">{t("privacy.refreshRate")}</div>
+          <label className="dd-item mode privacy-mode-option">
+            <span>
+              {t("privacy.controllerMode")}
+              <span className="muted small block">
+                {controller.hz} Hz{detecting && selection.refresh === "controller" ? ` · ${t("privacy.detecting")}` : ""}
+              </span>
+            </span>
+            <input
+              type="radio"
+              name={`privacy-refresh-${s.id}`}
+              checked={selection.refresh === "controller"}
+              onChange={() => chooseRefresh("controller")}
+            />
+          </label>
+          {PRIVACY_REFRESH_RATES.map((hz) => (
+            <label key={hz} className="dd-item mode privacy-mode-option">
+              <span>{hz} Hz</span>
+              <input
+                type="radio"
+                name={`privacy-refresh-${s.id}`}
+                checked={selection.refresh === String(hz)}
+                onChange={() => chooseRefresh(String(hz))}
+              />
+            </label>
+          ))}
+            </div>
+          </div>
+          <div className="dd-foot muted small">{t("privacy.modeHint")}</div>
+        </>
+      )}
+      {privacyUsable(s) && (
+        <>
+          <div className="dd-sep" />
+          <div className="dd-foot muted small">{t("privacy.note")}</div>
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
 function syncHint(s: RemoteSession): string {
   if (!s.audioEnabled) return t("sync.needSound");
   const { skewMs, videoDelayMs, extraMs } = s.syncStats;
@@ -963,7 +1114,7 @@ function SessionSwitcher({ current, onClose }: { current: RemoteSession; onClose
   );
 }
 
-function SwitcherItem({ s, active, onPick }: { s: RemoteSession; active: boolean; onPick: () => void }) {
+function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPick: () => void }) {
   useSession(s);
   const title = useSessionTitle(s);
   return (

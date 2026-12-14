@@ -1,20 +1,19 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.4.1"
+val appVersion = "0.4.5-7"
 
 /**
  * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
- * 例：0.4.0-rc.1 → 40001，0.4.0 → 40099，0.4.1 → 40199。只增不减，rc 总比同版本的正式版小，
+ * 例：0.4.0-rc.1 / 0.4.0-1 → 40001，0.4.0 → 40099，0.4.1 → 40199。只增不减，测试后缀总比同版本的正式版小，
  * 装了 rc 的设备可以直接升级到正式版；不用手动维护，同一个版本号算出来的总是同一个值
  */
 val appVersionCode: Int = run {
-    val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?""").matchEntire(appVersion)) {
-        "appVersion must be X.Y.Z or X.Y.Z-rc.N, got $appVersion"
+    val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(?:-(?:rc\.)?(\d+))?""").matchEntire(appVersion)) {
+        "appVersion must be X.Y.Z, X.Y.Z-N or X.Y.Z-rc.N, got $appVersion"
     }
     val (major, minor, patch, rc) = m.destructured
     val suffix = if (rc.isEmpty()) 99 else rc.toInt()
@@ -30,7 +29,7 @@ fun setting(prop: String, env: String): String? =
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
 
 // 中转服务器地址和证书指纹的默认值编译进程序（和桌面版一样），装好之后可以在"设置"里改
-val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: "127.0.0.1:4433"
+val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: "39.105.40.56:4433"
 val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP") ?: ""
 run {
     // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）
@@ -101,14 +100,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
     }
-    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -143,28 +138,73 @@ base {
 }
 
 // ───────────── Rust 核心：用 cargo-ndk 编译 ../native，输出到 build/rustJniLibs/<abi>/ ─────────────
-val cargoBuild by tasks.registering(Exec::class) {
+abstract class CargoNdk : Exec() {
+    @get:OutputDirectory abstract val jniLibs: DirectoryProperty
+}
+
+val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     description = "Builds the Rust core (android/native) for $rustAbis with cargo-ndk"
     group = "build"
     val nativeDir = rootProject.file("native")
-    val outDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+    jniLibs.set(layout.buildDirectory.dir("rustJniLibs"))
     workingDir = nativeDir
     inputs.dir(nativeDir.resolve("src"))
     inputs.files(nativeDir.resolve("Cargo.toml"), nativeDir.resolve("Cargo.lock"))
     inputs.dir(rootProject.file("../crates"))
     inputs.property("abis", rustAbis)
-    outputs.dir(outDir)
+    val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+    inputs.property("ndkVersion", android.ndkVersion!!)
     doFirst {
-        environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+        val ndkPath = ndkDirectory.get().asFile.absolutePath
+        environment("ANDROID_NDK_HOME", ndkPath)
         // CI 的运行环境预先把 ANDROID_NDK_ROOT 设成它自带的 NDK：不一致的话 cargo-ndk 会警告（它用的是 ANDROID_NDK_HOME）
-        environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+        environment("ANDROID_NDK_ROOT", ndkPath)
     }
     val args = mutableListOf("cargo", "ndk")
     rustAbis.forEach { args += listOf("-t", it) }
-    args += listOf("--platform", "24", "-o", outDir.absolutePath, "build", "--release")
+    args += listOf("--platform", "24", "-o", jniLibs.get().asFile.absolutePath, "build", "--release")
     commandLine(args)
 }
-tasks.named("preBuild") { dependsOn(cargoBuild) }
+
+// ───────────── 远程终端的页面：client/mobile-terminal 加上 xterm.js，拷到 build/generated/terminalAssets/terminal/ ─────────────
+// xterm.js 从 client/node_modules 拷（和桌面控制台同一个版本）：先在 client 里 npm ci
+abstract class SyncTerminalAssets : Sync() {
+    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
+}
+
+val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
+    description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
+    group = "build"
+    val client = rootProject.file("../client")
+    val xterm = client.resolve("node_modules/@xterm")
+    val required = listOf(
+        xterm.resolve("xterm/lib/xterm.js"),
+        xterm.resolve("xterm/css/xterm.css"),
+        xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
+    )
+    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
+    into(assetsDir)
+    into("terminal") {
+        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
+        from(required)
+    }
+    // 没有拷 .map：去掉指向它的注释
+    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
+    doFirst {
+        val missing = required.filter { !it.isFile }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "The remote terminal page needs xterm.js from client/node_modules: run `npm ci` in client/ first (missing ${missing.joinToString()})",
+            )
+        }
+    }
+}
+
+// debug 和 release 共用同一份 Rust 库和终端页面；AGP 从生成任务推导依赖，不用挂到 preBuild。
+androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
+    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
+}
 
 dependencies {
     implementation(libs.androidx.core.ktx)

@@ -55,7 +55,7 @@ use std::collections::HashSet;
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::PrivacyState;
+use airhand_proto::session::{PrivacyScreen, PrivacyState};
 use tokio::sync::watch;
 
 /// 这个平台有防窥模式（告诉控制端它的状态，控制端才显示这个开关）
@@ -85,6 +85,39 @@ impl Default for Mode {
             height: 1080,
             hz: 60,
         }
+    }
+}
+
+impl Mode {
+    /// 读取 `config.toml` 里的 `虚拟屏宽x高@刷新率`（例如 `2560x1440@60`）。
+    /// 也接受省略刷新率的 `宽x高`，此时按 60 Hz。范围限制避免坏配置把显示驱动带到无效模式。
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (size, hz) = text.split_once('@').unwrap_or((text, "60"));
+        let (width, height) = size.split_once(['x', 'X'])?;
+        let width = width.trim().parse::<u32>().ok()?;
+        let height = height.trim().parse::<u32>().ok()?;
+        let hz = hz.trim().parse::<u32>().ok()?;
+        if !(320..=16384).contains(&width)
+            || !(200..=16384).contains(&height)
+            || !(24..=240).contains(&hz)
+        {
+            return None;
+        }
+        Some(Self { width, height, hz })
+    }
+
+    pub fn config_value(self) -> String {
+        format!("{}x{}@{}", self.width, self.height, self.hz)
+    }
+
+    fn from_privacy_screen(screen: PrivacyScreen) -> Option<Self> {
+        let screen = screen.sanitized()?;
+        Some(Self {
+            width: u32::from(screen.width),
+            height: u32::from(screen.height),
+            hz: u32::from(screen.hz),
+        })
     }
 }
 
@@ -121,6 +154,8 @@ struct Wanted {
     failed: Option<String>,
     /// 防窥开着（Windows：只留着虚拟显示器；macOS：调黑了、盖上了，由管理线程设置）
     on: bool,
+    /// 控制端为防窥虚拟屏选择的模式。`None`：用被控端自己保存的主屏/配置模式
+    privacy_screen: Option<Mode>,
     /// 能用虚拟显示器（每个会话加入时重新看一次：可能刚装上驱动）
     usable: bool,
     /// macOS 能开防窥：有"辅助功能"权限（会话加入时、管理线程每一轮重新看）
@@ -278,6 +313,26 @@ impl Lease {
         w.poke();
     }
 
+    /// 控制端选择的防窥虚拟屏分辨率/刷新率。只影响防窥期间，不覆盖被控端自己的补屏配置。
+    pub fn set_privacy_screen(&self, screen: PrivacyScreen) {
+        let Some(mode) = Mode::from_privacy_screen(screen) else {
+            return;
+        };
+        let mut w = HUB.wants.lock().unwrap();
+        if !w.sessions.contains(&self.session_id) || w.privacy_screen == Some(mode) {
+            return;
+        }
+        tracing::info!(
+            session_id = self.session_id,
+            width = mode.width,
+            height = mode.height,
+            hz = mode.hz,
+            "the controller selected the privacy display mode"
+        );
+        w.privacy_screen = Some(mode);
+        w.poke();
+    }
+
     /// 防窥模式的状态；这个平台没有防窥模式时为 `None`（不告诉控制端，它就不显示这个开关）
     pub fn privacy(&self) -> Option<Privacy> {
         HAS_PRIVACY.then(|| HUB.privacy.borrow().clone())
@@ -429,6 +484,36 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_display_mode_roundtrip() {
+        let mode = Mode::parse("2560x1440@60").unwrap();
+        assert_eq!(
+            mode,
+            Mode {
+                width: 2560,
+                height: 1440,
+                hz: 60
+            }
+        );
+        assert_eq!(mode.config_value(), "2560x1440@60");
+        assert_eq!(Mode::parse("1920X1080"), Some(Mode::default()));
+        assert!(Mode::parse("0x1080@60").is_none());
+        assert!(Mode::parse("1920x1080@1000").is_none());
+        assert!(Mode::parse("not a mode").is_none());
+        assert_eq!(
+            Mode::from_privacy_screen(PrivacyScreen {
+                width: 2560,
+                height: 1440,
+                hz: 120
+            }),
+            Some(Mode {
+                width: 2560,
+                height: 1440,
+                hz: 120
+            })
+        );
+    }
 
     /// 开不了防窥（Windows 没装驱动、没有权限，macOS 没有"辅助功能"权限）：开关防窥什么也不做，会话进出照常记着
     #[test]

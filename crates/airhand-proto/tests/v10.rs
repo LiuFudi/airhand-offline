@@ -6,6 +6,7 @@ use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
 use airhand_proto::session::*;
 use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
+use airhand_proto::terminal::{TermEvent, TermRequest};
 use airhand_proto::{Role, SESSION_VERSION, SessionHeader, SessionLane, framing};
 
 fn hex(b: &[u8]) -> String {
@@ -65,8 +66,23 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: false,
+            terminal: false,
         },
         "8601625043615785181e190fa0190438f500f580",
+    );
+    // 终端会话：后面还有一项，没开的防窥模式照样写成 false
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: false,
+            view: vec![],
+            privacy: false,
+            terminal: true,
+        },
+        "8801625043615785181e190fa0190438f500f480f4f5",
     );
     // 防窥模式：开着才写，数组多一项
     golden(
@@ -78,6 +94,7 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: true,
+            terminal: false,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );
@@ -94,6 +111,13 @@ fn signal_and_handshake_layout() {
             refused: Some(Refusal::PairingRequired),
         },
         "820101",
+    );
+    golden(
+        HostVerdict {
+            version: SESSION_VERSION,
+            refused: Some(Refusal::TerminalUnavailable),
+        },
+        "820102",
     );
     golden(Confirm::default(), "a0");
 }
@@ -113,6 +137,17 @@ fn session_messages_layout() {
         "82018218631903e8",
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
+    golden(
+        HostMsg::Terminal(Some(TermEvent::Output {
+            id: 1,
+            data: b"ok".to_vec(),
+        })),
+        "82118182018201426f6b",
+    );
+    golden(
+        ControllerMsg::Terminal(Some(TermRequest::Ack { id: 1, offset: 2 })),
+        "820e818203820102",
+    );
     golden(HostMsg::Clipboard { text: "hi".into() }, "820881626869");
     golden(
         HostMsg::Cursor {
@@ -184,6 +219,7 @@ fn session_messages_layout() {
         (MicState::SteamMissing, "820c8105"),
         (MicState::Preparing, "820c8106"),
         (MicState::SetupFailed, "820c8107"),
+        (MicState::NoDriver, "820c8108"),
     ] {
         golden(
             HostMsg::Mic {
@@ -209,6 +245,47 @@ fn session_messages_layout() {
         "820e82056178",
     );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
+    golden(
+        HostMsg::Gamepad {
+            state: GamepadSupport::Ready,
+            detail: None,
+        },
+        "820f8103",
+    );
+    golden(
+        HostMsg::Gamepad {
+            state: GamepadSupport::Failed,
+            detail: Some("x".into()),
+        },
+        "820f82046178",
+    );
+    golden(
+        HostMsg::Rumble {
+            pad: 1,
+            large: 200,
+            small: 0,
+        },
+        "8210830118c800",
+    );
+    golden(
+        ControllerMsg::Input {
+            t: 5,
+            events: vec![
+                InputEvent::Gamepad {
+                    pad: 0,
+                    buttons: gamepad_buttons::A,
+                    left_trigger: 255,
+                    right_trigger: 0,
+                    left_x: -1,
+                    left_y: 1,
+                    right_x: 0,
+                    right_y: 0,
+                },
+                InputEvent::GamepadRemoved { pad: 2 },
+            ],
+        },
+        "82018205828209880019100018ff0020010000820a8102",
+    );
 }
 
 #[test]
@@ -333,6 +410,7 @@ fn file_formats_keep_their_wire_encoding() {
     assert_eq!((reset::CANCELLED, reset::RELAY_LIMIT), (0x10, 0x20));
     let offer = HostMsg::Files(Some(FileMsg::Offer {
         clip: 1,
+        png: false,
         items: vec![FileEntry {
             path: vec!["a".into()],
             kind: FileKind::File,

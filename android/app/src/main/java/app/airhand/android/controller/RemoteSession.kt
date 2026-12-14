@@ -11,11 +11,14 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.EncoderInfo
+import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
+import app.airhand.android.core.NetworkMode
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.PrivacyScreen
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
@@ -72,6 +75,10 @@ class RemoteSession(
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
+    /** 中转或局域网直连 */
+    val networkMode: NetworkMode = NetworkMode.ONLINE,
+    /** 局域网认证码；在线模式为 null */
+    val authCode: String? = null,
 ) {
     sealed interface Phase {
         data object Connecting : Phase
@@ -132,6 +139,35 @@ class RemoteSession(
     /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
     @Volatile
     private var privacyWanted = false
+
+    /** Selected virtual-display mode; sent again after reconnect. */
+    @Volatile
+    private var privacyScreen: PrivacyScreen? = null
+    @Volatile
+    private var privacyScreenSent = false
+
+    /**
+     * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
+     * 手柄照常给系统（不拦）
+     */
+    val gamepadState = MutableStateFlow<GamepadSupport?>(null)
+
+    /** 对方插不上虚拟手柄的原因（英文技术信息） */
+    val gamepadDetail = MutableStateFlow<String?>(null)
+
+    /** 把这里的手柄插到对方电脑上（开关，默认开） */
+    val gamepadEnabled = MutableStateFlow(true)
+
+    /** 这里用过的手柄（界面列出来；由会话界面的 [Gamepads] 更新） */
+    val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
+
+    /** 让对方释放了所有按键（对方也把手柄放回了原位）：界面让 [Gamepads] 重新发一遍手柄现在的样子 */
+    @Volatile
+    var onReleaseAll: (() -> Unit)? = null
+
+    /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
+    @Volatile
+    var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
     val quality = MutableStateFlow(
         Preset.of(app.settings.value.preset).quality(
             VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
@@ -147,7 +183,7 @@ class RemoteSession(
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
 
     @Volatile
-    private var resume: String? = resume
+    private var resume: String? = if (networkMode == NetworkMode.ONLINE) resume else null
 
     /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
     @Volatile
@@ -207,20 +243,21 @@ class RemoteSession(
     private var sentAudio = false
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
-    private val sender = InputSender { events ->
-        if (!viewOnly) command { Commands.input(it, events) }
-    }
+    // 只看画面的会话（电视）也发手柄：在电视上用手柄玩电脑上的游戏（别的输入在 [input] 里就不要了）
+    private val sender = InputSender { events -> command { Commands.input(it, events) } }
 
     fun start() {
-        // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
-        scope.launch {
-            client.hostOnline.collect { if (it == code) signal() }
-        }
-        scope.launch {
-            var was: ServerState? = null
-            client.server.collect {
-                if (it is ServerState.Connected && was !is ServerState.Connected) signal()
-                was = it
+        if (networkMode == NetworkMode.ONLINE) {
+            // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
+            scope.launch {
+                client.hostOnline.collect { if (it == code) signal() }
+            }
+            scope.launch {
+                var was: ServerState? = null
+                client.server.collect {
+                    if (it is ServerState.Connected && was !is ServerState.Connected) signal()
+                    was = it
+                }
             }
         }
         thread(name = "airhand-session") { run() }
@@ -244,20 +281,35 @@ class RemoteSession(
         try {
             var attempts = 0
             while (!closed) {
-                val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
+                val serverProblem = if (networkMode == NetworkMode.ONLINE) {
+                    waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
+                } else null
                 if (closed) break
                 if (serverProblem != null) {
                     _phase.value = Phase.Failed(serverProblem)
                     break
                 }
                 val h = client.handle()
+                if (h == 0L) {
+                    _phase.value = Phase.Failed(Problem("notConnected"))
+                    break
+                }
                 val settings = currentSettings()
                 sentSettings = settings
                 // 开始时的画质和要不要声音在端到端握手里就告诉对方：它一开始就按这个建编码器
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val cmd = Commands.connect(
+                    code,
+                    resume,
+                    settings,
+                    hostKey,
+                    if (networkMode == NetworkMode.OFFLINE) authCode else pairing,
+                    withAudio,
+                    privacyWanted,
+                    mode = networkMode,
+                )
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -271,6 +323,7 @@ class RemoteSession(
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
                     resetPrivacy()
+                    resetGamepads()
                     decoder.resetStream()
                     stats.value = null
                     stopAudio()
@@ -312,8 +365,14 @@ class RemoteSession(
                         sleep(RETRY_MS * 2)
                     }
                     else -> {
-                        _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
-                        break
+                        val retryLan = networkMode == NetworkMode.OFFLINE && p.kind == "serverUnreachable"
+                        if (retryLan && connectedOnce) {
+                            _phase.value = Phase.Reconnecting(p)
+                            sleep(RETRY_MS * 2)
+                        } else {
+                            _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
+                            break
+                        }
                     }
                 }
             }
@@ -355,13 +414,14 @@ class RemoteSession(
         sid = ok.getInt("sid")
         // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
         cursorSlots.clear()
-        // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
+        // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
         resetPrivacy()
+        resetGamepads()
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         // 端到端握手确认过的对方公钥：之后重连只认它；配对码用过了
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
-        pairing = null
+        if (networkMode == NetworkMode.ONLINE) pairing = null
         grantName = ok.optString("hostName")
         grantOs = ok.optString("hostOs")
         if (grantName.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = grantName
@@ -374,7 +434,7 @@ class RemoteSession(
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey, networkMode, authCode)
         connectedOnce = true
         _phase.value = Phase.Live
     }
@@ -549,14 +609,42 @@ class RemoteSession(
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
+                // The handshake only carries on/off, so resend the selected mode after a reconnect.
+                if (privacyWanted && !privacyScreenSent) sendPrivacyScreen()
             }
+            "gamepad" -> {
+                gamepadDetail.value = e.optStringOrNull("detail")
+                gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
+            }
+            "rumble" -> onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
         }
+    }
+
+    /** 新的会话、会话断了：对方还没说它能不能接手柄（手柄照常给系统） */
+    private fun resetGamepads() {
+        gamepadState.value = null
+        gamepadDetail.value = null
+    }
+
+    /** 这里的手柄的输入（[Gamepads] 拼好的）：只看画面的会话也发；`now=false` 的和后面的合并 */
+    fun gamepad(events: List<Any>, now: Boolean) {
+        if (_phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
+    }
+
+    /** 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们 */
+    fun setGamepadEnabled(on: Boolean) {
+        if (gamepadEnabled.value == on) return
+        if (!on && _phase.value == Phase.Live && gamepadState.value != null) {
+            sender.send((0 until Gamepads.MAX_PADS).map { Input.gamepadRemoved(it) }, true)
+        }
+        gamepadEnabled.value = on
     }
 
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+        privacyScreenSent = false
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */
@@ -634,7 +722,9 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (!viewOnly && _phase.value == Phase.Live) sender.send(events, now)
+        if (viewOnly || _phase.value != Phase.Live) return
+        sender.send(events, now)
+        if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
     fun setQuality(q: Quality) {
@@ -692,15 +782,31 @@ class RemoteSession(
      * 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
      * 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
      */
-    fun setPrivacy(on: Boolean) {
+    fun setPrivacy(on: Boolean, screen: PrivacyScreen? = null) {
         if (viewOnly) return
         val s = privacyState.value
         if (s != null && !s.usable) return
+        if (screen != null) privacyScreen = screen
         privacyWanted = on
         if (s == null || handle == 0L || sid < 0 || closed) return
+        if (on) sendPrivacyScreen()
         command { Commands.privacy(it, on) }
         privacyDetail.value = null
         privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+    }
+
+    /** Change the virtual-display mode; applies immediately if privacy mode is already on. */
+    fun setPrivacyScreen(screen: PrivacyScreen) {
+        privacyScreen = screen
+        if (privacyWanted) sendPrivacyScreen()
+    }
+
+    private fun sendPrivacyScreen() {
+        val s = sid
+        val screen = privacyScreen ?: return
+        if (handle == 0L || s < 0 || closed) return
+        command { Commands.privacyScreen(it, screen) }
+        privacyScreenSent = true
     }
 
     @Synchronized

@@ -113,6 +113,15 @@ impl LinkSettings {
     }
 }
 
+/// Network path selected by the mobile UI.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    #[default]
+    Online,
+    Offline,
+}
+
 /// Kotlin 发来的命令
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -121,6 +130,8 @@ pub enum Cmd {
     /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
         code: String,
+        #[serde(default)]
+        mode: NetworkMode,
         #[serde(flatten)]
         opts: ConnectOptions,
     },
@@ -196,7 +207,7 @@ impl Ctl {
             Err(e) => return err(Problem::failed(format!("bad command: {e}"))),
         };
         let r = match cmd {
-            Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::Connect { code, mode, opts } => return self.connect(&code, mode, opts),
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -226,12 +237,19 @@ impl Ctl {
         }
     }
 
-    fn connect(&self, code: &str, opts: ConnectOptions) -> String {
+    fn connect(&self, code: &str, mode: NetworkMode, opts: ConnectOptions) -> String {
         let queue = Arc::new(SessionQueue::default());
-        let result = rt().block_on(
-            self.svc
-                .connect(code, opts, queue.clone(), Frontend::Browser),
-        );
+        let result = match mode {
+            NetworkMode::Online => rt().block_on(
+                self.svc.connect(code, opts, queue.clone(), Frontend::Browser),
+            ),
+            NetworkMode::Offline => {
+                let auth = opts.pairing.clone().unwrap_or_default();
+                rt().block_on(
+                    self.svc.connect_lan(code, &auth, opts, queue.clone(), Frontend::Browser),
+                )
+            }
+        };
         match result {
             Ok(info) => {
                 self.sessions.lock().unwrap().insert(info.sid, queue);
@@ -274,9 +292,11 @@ mod tests {
         let mut connect = fixture["connectOptions"].clone();
         connect["cmd"] = json!("connect");
         connect["code"] = json!("123 456");
-        let Cmd::Connect { code, opts } = serde_json::from_value(connect).unwrap() else {
+        connect["mode"] = json!("offline");
+        let Cmd::Connect { code, mode, opts } = serde_json::from_value(connect).unwrap() else {
             panic!("not a connect");
         };
+        assert_eq!(mode, NetworkMode::Offline);
         assert_eq!(code, "123 456");
         assert_eq!(
             opts,
@@ -285,7 +305,14 @@ mod tests {
         assert!(opts.audio && opts.resume.is_some_and(|r| r[15] == 16));
         // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
-        assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+        assert!(matches!(
+            c,
+            Cmd::Connect {
+                mode: NetworkMode::Online,
+                opts,
+                ..
+            } if opts == ConnectOptions::default()
+        ));
     }
 
     #[test]

@@ -74,11 +74,14 @@ enum Media {
 enum Commands {
     private static func cmd(_ name: String, _ sid: UInt32) -> JSON { ["cmd": name, "sid": sid] }
 
-    /// `privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，它的屏幕不会在重连的间隙露出来）
+    /// `privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，它的屏幕不会在重连的间隙露出来）；
+    /// `terminal`：终端会话（不要画面和声音，只开终端，见 TerminalSession.swift）
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false) -> JSON {
-        ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
-         "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
+                        privacy: Bool = false, terminal: Bool = false) -> JSON {
+        var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
+                       "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
+        if terminal { c["terminal"] = true }
+        return c
     }
 
     static func input(_ sid: UInt32, _ events: [JSON]) -> JSON { var c = cmd("input", sid); c["events"] = events; return c }
@@ -91,6 +94,32 @@ enum Commands {
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
+
+    // ── 远程终端（见 TerminalSession.swift 和 Rust 的 airhand_proto::terminal）──
+
+    /// 开第 `term` 个终端。`resume`：接回断线前的那个（对方给的凭证，收到了哪里）
+    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?) -> JSON {
+        var c = cmd("terminalOpen", sid)
+        c["term"] = term
+        c["size"] = ["cols": cols, "rows": rows]
+        c["resume"] = resume.map { ["token": $0.token, "offset": $0.offset] as JSON } ?? NSNull()
+        return c
+    }
+
+    static func terminalInput(_ sid: UInt32, _ term: Int, _ data: String) -> JSON {
+        var c = cmd("terminalInput", sid); c["term"] = term; c["data"] = data; return c
+    }
+
+    static func terminalResize(_ sid: UInt32, _ term: Int, cols: Int, rows: Int) -> JSON {
+        var c = cmd("terminalResize", sid); c["term"] = term; c["size"] = ["cols": cols, "rows": rows]; return c
+    }
+
+    /// 界面显示了到 `offset` 为止的输出（累积的位置）
+    static func terminalAck(_ sid: UInt32, _ term: Int, _ offset: Int64) -> JSON {
+        var c = cmd("terminalAck", sid); c["term"] = term; c["offset"] = offset; return c
+    }
+
+    static func terminalClose(_ sid: UInt32, _ term: Int) -> JSON { var c = cmd("terminalClose", sid); c["term"] = term; return c }
 }
 
 /// 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串
@@ -131,15 +160,28 @@ enum Input {
         ["type": "touch", "id": id, "phase": phase, "x": min(max(x, 0), 1), "y": min(max(y, 0), 1)]
     }
     static func system(_ a: SystemAction) -> JSON { ["type": "system", "action": a.rawValue] }
+    /// 松开所有按着的键（对方也把手柄放回原位）
     static func releaseAll() -> JSON { ["type": "releaseAll"] }
+    /// 第 `pad` 个手柄现在的样子（XInput 的格式：按钮位、扳机 0-255、摇杆 -32768...32767 且 Y 向上为正，见 Gamepads.swift）
+    static func gamepad(_ pad: Int, _ s: PadState) -> JSON {
+        ["type": "gamepad", "pad": pad, "buttons": s.buttons, "leftTrigger": s.leftTrigger, "rightTrigger": s.rightTrigger,
+         "leftX": s.leftX, "leftY": s.leftY, "rightX": s.rightX, "rightY": s.rightY]
+    }
+    /// 第 `pad` 个手柄拔掉了：对方拔掉对应的虚拟手柄
+    static func gamepadRemoved(_ pad: Int) -> JSON { ["type": "gamepadRemoved", "pad": pad] }
 
     /// 按下再松开一组键（先按下修饰键，再按下主键，倒序松开）
     static func chord(_ codes: [String]) -> [JSON] { codes.map { key($0, true) } + codes.reversed().map { key($0, false) } }
 
-    /// 加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动加起来（和 Rust 的 `InputEvent::coalesce` 一样）
+    /// 加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动加起来；同一个手柄紧挨着的、按钮没变的状态只留最后一个
+    /// （和 Rust 的 `InputEvent::coalesce` 一样）
     static func append(_ pending: inout [JSON], _ e: JSON) {
         if let last = pending.last, let t = e.str("type"), t == last.str("type") {
             if t == "mouseMove" { pending[pending.count - 1] = e; return }
+            if t == "gamepad", last.int("pad") == e.int("pad"), last.int("buttons") == e.int("buttons") {
+                pending[pending.count - 1] = e
+                return
+            }
             if t == "mouseDelta" {
                 pending[pending.count - 1] = delta((last.int("dx") ?? 0) + (e.int("dx") ?? 0), (last.int("dy") ?? 0) + (e.int("dy") ?? 0))
                 return

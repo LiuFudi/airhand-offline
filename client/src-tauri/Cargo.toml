@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.4.1"
+version = "0.4.5-7"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -37,7 +37,9 @@ rand = "0.9"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", features = ["image-data"], default-features = false }
+# 剪贴板位图的传输格式（无损 RGBA PNG）
+png = "0.18"
 # 编码：OpenH264（屏幕内容模式），YUV 转换与缩放均使用 SIMD
 bytes = "1"
 openh264 = "0.9"
@@ -53,12 +55,11 @@ semver = "1"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-# 从本机 Steam 的安装目录或自解压 ZIP 读取虚拟麦克风驱动
+windows-capture = "2.0.1"
+# 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）
 winreg = "0.56"
 # 自动更新：Windows 上按系统的代理设置（Internet 选项）连 GitHub
 ureq = { version = "3", default-features = false, features = ["win-system-proxy"] }
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-tempfile = "3"
 # #[implement] 展开的代码直接引用 windows_core（剪贴板里的文件：自己实现的 IDataObject、IStream）
 windows-core = "0.62"
 windows = { version = "0.62", features = [
@@ -74,6 +75,9 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
   "Win32_System_Threading",
+  # 远程终端：ConPTY（CreatePseudoConsole）、服务里的被控端以登录的用户的环境开助手进程（见 src/host/terminal/）
+  "Win32_System_Console",
+  "Win32_System_Environment",
   "Win32_System_Services",
   "Win32_System_RemoteDesktop",
   "Win32_System_Pipes",
@@ -101,7 +105,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_HiDpi",
-  # 声音设备的属性（控制端的麦克风：按接口名找 Steam Streaming Microphone、读它的设备格式）
+  # 声音设备的属性（控制端的麦克风：按接口名找 Airhand Microphone 的录音设备）
   "Win32_UI_Shell_PropertiesSystem",
   # 剪贴板里的文件：对方复制的文件以"虚拟文件"放进本机剪贴板（FILEDESCRIPTORW / FILECONTENTS，见 src/clipfiles/windows.rs）
   "Win32_UI_Shell",
@@ -112,6 +116,11 @@ windows = { version = "0.62", features = [
 # macOS / Linux：config.toml 放在系统建议的用户配置目录（~/Library/Application Support、~/.config）
 [target.'cfg(not(windows))'.dependencies]
 dirs = "7"
+
+# 控制端的手柄插成本机的虚拟 Xbox 360 手柄（见 src/host/gamepad.rs）：Windows 经 usbip-win2，Linux 经 vhci-hcd 或 uinput。
+# Windows 上控制端的麦克风也是经 usbip-win2 插上的 USB 麦克风（见 src/host/mic/usb.rs）
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.3.0" }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），
 # 声音用 PulseAudio（PipeWire 的 pipewire-pulse 同样适用）监听默认输出设备。
@@ -125,6 +134,10 @@ x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr", "xte
 # 不链接 libfuse：经 fusermount3 挂载
 fuser = { version = "0.15", default-features = false }
 libpulse-binding = "2"
+# 硬件视频编码（VA-API / NVENC）：使用系统 GStreamer（Debian 12 为 1.22），与 WebKitGTK 共用同一套运行时库
+gstreamer = { version = "0.23", features = ["v1_22"] }
+gstreamer-app = { version = "0.23", features = ["v1_22"] }
+gstreamer-video = { version = "0.23", features = ["v1_22"] }
 
 # macOS 被控端：ScreenCaptureKit 采集画面和系统声音，VideoToolbox 硬件编码，CGEvent 注入键鼠，
 # NSPasteboard 检测剪贴板变化。与 Tauri 用同一套 objc2 绑定（版本一致，不会重复编译两份）；

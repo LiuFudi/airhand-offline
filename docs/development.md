@@ -27,8 +27,12 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # audio loopback capture (needs an audio output device; plays a 1.5 s test tone at -60 dBFS, barely audible)
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
-# Windows: the controller's microphone into Steam Streaming Microphone (needs it on this computer), recorded back as a 1 kHz tone
-cargo test --lib mic_reaches_steam_streaming_microphone -- --ignored --nocapture
+# Windows: the controller's microphone into a USB microphone plugged through airhand-dock (needs usbip-win2), recorded back
+# as a 1 kHz tone; still plugged after it's turned off, unplugged when the session ends. AIRHAND_TEST_MIC_SERIAL=<new serial>
+# makes it a microphone this computer has never seen (Windows sets it up the first time)
+cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
+# a virtual Xbox 360 gamepad plugged and unplugged through airhand-dock (Windows: needs usbip-win2; Linux: root or access to /dev/uinput)
+cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux with PipeWire and pactl: crash recovery, disconnect and uninstall during forwarding
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows: list the current displays, which ones are virtual, and the main monitor's mode (read-only, changes nothing)
@@ -67,13 +71,15 @@ AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/a
 cargo test --lib e2e_roundtrip -- --ignored --nocapture   # video frame streams / codec switching / clipboard / audio / ping / disconnect
 cargo test --lib e2e_reconnect -- --ignored --nocapture   # getting the code back after a server restart, changing the code
 cargo test --lib e2e_multi_display -- --ignored --nocapture  # showing two displays at once, then one (skipped with a single display)
-cargo test --lib e2e_mic -- --ignored --nocapture         # record a 1 kHz tone from the OS device (Swift on Mac, pipewire-pulse and parec on Linux, Steam driver on Windows)
+cargo test --lib e2e_mic -- --ignored --nocapture         # record a 1 kHz tone from the OS device (Swift on Mac, pipewire-pulse and parec on Linux, usbip-win2 on Windows)
+cargo test --lib e2e_terminal -- --ignored --nocapture    # remote terminal: refused when turned off, then run a command and exit
 ```
 
 The clipboard file tests use this computer's real clipboard and replace what's on it, so they're skipped by default too (run them one at a time):
 
 ```bash
-# client/src-tauri/
+# client/src-tauri/ — also replaces clipboard contents (use xvfb-run -a on Linux for a private clipboard)
+cargo test --lib system_clipboard_roundtrips_a_bitmap -- --ignored
 cargo test --lib clipfiles -- --ignored --test-threads=1
 # Windows: puts virtual files on the clipboard, then has Explorer really paste them into a temporary folder (explorer_pastes_the_virtual_files)
 # Linux: needs FUSE and X11 (WSLg works); mounts, reads the files and checks text/uri-list on the clipboard
@@ -82,7 +88,8 @@ cargo test --lib clipfiles -- --ignored --test-threads=1
 ## Debugging tools
 
 ```bash
-# client/: debug build that starts straight in controller mode; AIRHAND_LOG sets the log level
+# client/: controller-only debug build: opens the console right away and doesn't start this computer's host
+# (so it doesn't fight the headless_host below over the same control code); AIRHAND_LOG sets the log level
 AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev
 # client/: A/V sync measurement (the host plays a white flash + short beep; usage at the top of the script)
 node scripts/measure-avsync.mjs <control-code> [pairing-code]
@@ -140,6 +147,38 @@ cd ~/airhand && bash client/scripts/linux-test.sh
 - WSL2 uses NAT networking by default: Windows programs reach a server inside WSL through WSL's IP (`ip addr show eth0`), e.g. `AIRHAND_SERVER=172.30.x.x:4433`
 
 ## Conventions
+
+### PR titles
+
+PRs are squash-merged and the PR title becomes the commit title on main and the line in the release notes. Titles follow [Conventional Commits](https://www.conventionalcommits.org/), which `.github/workflows/pr-title.yml` checks, and are written in English where possible.
+
+```text
+type(scope): subject
+
+fix(macos): keep the picture sharp after closing the lid
+feat(android): copy crash logs from settings
+feat(android,ios): add a privacy mode switch
+feat(proto)!: bump SIGNAL_VERSION to 11
+ci: build all platforms when a tag is pushed
+```
+
+- **Type**: `feat` (new feature), `fix` (bug fix), `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `style`, `revert`
+- **Scope** (optional, several separated by commas):
+
+  | Scope | Area |
+  |---|---|
+  | `windows`, `macos`, `linux` | Desktop code specific to that OS (host or controller) |
+  | `android`, `ios` | The Android / iOS app |
+  | `client` | The desktop client in general (`client/`): UI, console, cross-platform host and controller code |
+  | `web` | Web console service (`web/`) |
+  | `server` | Relay server (`server/`) |
+  | `proto`, `link`, `mobile` | `crates/airhand-proto`, `crates/airhand-link`, `crates/airhand-mobile` |
+  | `clipboard`, `privacy`, `audio`, `video`, `input`, `update` | Features across platforms: clipboard and file copying, privacy mode, sound and microphone, capture / encoding / display, keyboard / mouse / touch, auto-update |
+  | `deps` | Dependency updates |
+
+- **Subject**: what changes for the user, not how; imperative, lowercase unless it starts with a name (`fix(windows): HDR capture …`), no trailing period
+- **Breaking changes** (e.g. a protocol version bump, which older builds can't talk to) add `!` before the colon
+- When merging someone else's PR, the title can be fixed before clicking *Squash and merge*; editing it re-runs the check
 
 ### Protocol versions
 

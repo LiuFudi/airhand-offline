@@ -193,6 +193,9 @@ pub enum Call {
         ch: u32,
         #[serde(default)]
         clipboard: bool,
+        /// `offline`：`code` 是主机 IP，`opts.pairing` 是 6 位认证码；其它值走原作者联网模式
+        #[serde(default)]
+        mode: Option<String>,
         #[serde(flatten)]
         opts: ConnectOptions,
     },
@@ -643,6 +646,7 @@ impl Console {
                 code,
                 ch,
                 clipboard,
+                mode,
                 opts,
             } => {
                 // 顺便回收已经结束的
@@ -652,12 +656,13 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
+                // 终端会话不同步剪贴板（终端里的复制、粘贴由控制台自己处理）
                 let frontend = match self.clipboard {
-                    Some(new) => Frontend::Desktop {
+                    Some(new) if !opts.terminal => Frontend::Desktop {
                         clipboard: new(),
                         sync: clipboard,
                     },
-                    None => Frontend::Browser,
+                    _ => Frontend::Browser,
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
@@ -667,7 +672,12 @@ impl Console {
                         out: out.clone(),
                         _guard: guard,
                     });
-                    let r = svc.connect(&code, opts, ui, frontend).await;
+                    let r = if mode.as_deref() == Some("offline") {
+                        let auth = opts.pairing.clone().unwrap_or_default();
+                        svc.connect_lan(&code, &auth, opts, ui, frontend).await
+                    } else {
+                        svc.connect(&code, opts, ui, frontend).await
+                    };
                     out.reply(
                         req.id,
                         r.and_then(|info| serde_json::to_value(info).map_err(Problem::failed)),

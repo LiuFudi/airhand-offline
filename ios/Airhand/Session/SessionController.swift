@@ -158,16 +158,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let gestures = Gestures(slop: 8)
     private let keyField = KeyField()
     private let keyboard = KeyboardState()
+    private let inputPage = InputPageState()
     private let game = GameLayerView()
     private let menuButton = FloatingMenuButton()
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
     private var accessory: UIHostingController<KeyBar>!
+    private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
+    private var shortcutsInputView: UIInputView!
 
     private var zoom: CGFloat = 1
     private var offset: CGPoint = .zero
     private var keyboardHeight: CGFloat = 0
+    /// 刚才系统键盘（连上面那排特殊键）有多高：快捷键面板和它一样高，换的时候画面不跳
+    private var systemKeyboardHeight: CGFloat = 0
     private var touchIds: [ObjectIdentifier: Int] = [:]
     private var nextTouchId = 0
     private var activeTouches: [ObjectIdentifier: UITouch] = [:]
@@ -181,6 +186,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var orientationPortrait: Bool?
     private var manualOrientation = false
     private var shownFrames = false
+    /// 这台设备接着的手柄：对方能接时插到对方电脑上（见 Gamepads.swift）
+    private var gamepads: Gamepads!
+    /// 画面在屏幕上（手柄只在这时交给对方）
+    private var onScreen = false
+    /// 对方接不了手柄的原因已经说过了（对方重新说了状态时再说）
+    private var gamepadTold = false
+    /// 画面上的手柄为什么没发出去已经说过了
+    private var screenPadTold = false
     let ui = SessionUIState()
 
     init(app: AppModel, session: RemoteSession) {
@@ -191,6 +204,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        gamepads?.release()
+    }
 
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -229,6 +246,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.os = session.os
         game.output.send = { [weak self] e in self?.session.input(e) }
         game.output.look = { [weak self] dx, dy in self?.look(dx, dy) }
+        // 画面上的手柄：和接着的手柄一样交给 Gamepads（游戏让它震动时 iPhone 跟着震，方案里关了“按下时振动”就不震）
+        game.output.pad = { [weak self] s in self?.gamepads?.screen(s, rumble: self?.game.layout?.haptics ?? true) }
         view.addSubview(game)
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
@@ -238,7 +257,29 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
         keyField.onComposing = { [weak self] s in self?.keyboard.composing = s }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
-        accessory = UIHostingController(rootView: KeyBar(state: keyboard, os: session.os, hide: { [weak self] in self?.setKeyboard(false) }))
+        shortcutsInput = UIHostingController(rootView: ShortcutInputPanel(
+            state: keyboard, os: session.os, page: inputPage,
+            switchPage: { [weak self] page in self?.setInputPage(page) },
+            hide: { [weak self] in self?.setKeyboard(false) },
+            edit: { [weak self] item in self?.editShortcut(item) }
+        ))
+        shortcutsInputView = UIInputView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 300),
+                                         inputViewStyle: .keyboard)
+        shortcutsInputView.backgroundColor = UIColor(Theme.bg)
+        shortcutsInput.view.backgroundColor = UIColor(Theme.bg)
+        shortcutsInput.view.translatesAutoresizingMaskIntoConstraints = false
+        shortcutsInputView.addSubview(shortcutsInput.view)
+        NSLayoutConstraint.activate([
+            shortcutsInput.view.topAnchor.constraint(equalTo: shortcutsInputView.topAnchor),
+            shortcutsInput.view.leadingAnchor.constraint(equalTo: shortcutsInputView.leadingAnchor),
+            shortcutsInput.view.trailingAnchor.constraint(equalTo: shortcutsInputView.trailingAnchor),
+            shortcutsInput.view.bottomAnchor.constraint(equalTo: shortcutsInputView.bottomAnchor)
+        ])
+        accessory = UIHostingController(rootView: KeyBar(
+            state: keyboard, os: session.os, page: inputPage,
+            switchPage: { [weak self] page in self?.setInputPage(page) },
+            hide: { [weak self] in self?.setKeyboard(false) }
+        ))
         accessory.view.backgroundColor = .clear
         accessory.sizingOptions = [.intrinsicContentSize]
         accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 54)
@@ -283,15 +324,58 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         NotificationCenter.default.addObserver(self, selector: #selector(resignActive), name: UIApplication.willResignActiveNotification, object: nil)
         GCMouse.mice().forEach(setupMouse)
 
+        // 手柄：对方能接时发给它，游戏让它震动时这里跟着震；让对方释放所有按键之后重新发一遍手柄现在的样子
+        gamepads = Gamepads { [weak self] events, now in self?.session.gamepad(events, now: now) }
+        session.gamepads = gamepads
+        session.onRumble = { [weak self] pad, large, small in self?.gamepads.rumble(pad, large: large, small: small) }
+        session.onReleaseAll = { [weak self] in DispatchQueue.main.async { self?.gamepads.resync() } }
+        gamepads.onRefused = { [weak self] in self?.gamepadRefused() }
+        gamepads.onScreenIdle = { [weak self] in self?.screenPadIdle() }
+
         observe { [weak self] in self?.sessionChanged() }
         observe { [weak self] in self?.gameChanged() }
+        observe { [weak self] in self?.gamepadsChanged() }
         cursorChanged(session.cursor)
+    }
+
+    /// 手柄交不交给对方：会话 live、对方说了它能不能接、开关打开、画面在屏幕上；对方接不了的照样读、不发
+    private func gamepadsChanged() {
+        let state = session.gamepadState
+        if state == nil { gamepadTold = false }
+        // 开关、对方的说法变了：画面上的手柄再发不出去时重新说
+        screenPadTold = false
+        gamepads.refuse = state?.usable != true
+        gamepads.active = onScreen && session.phase == .live && state != nil && session.gamepadEnabled
+    }
+
+    /// 在手柄上按了按钮，对方却接不了：说一声为什么（对方每说一次状态只说一次）
+    private func gamepadRefused() {
+        guard !gamepadTold, let s = session.gamepadState else { return }
+        gamepadTold = true
+        app.show(L.t("gamepad_refused", GamepadPage.hint(s, os: session.os, detail: session.gamepadDetail)))
+    }
+
+    /// 按了画面上的手柄，却没有交给对方：开关关着，或者对方没说它能不能接（旧版本）。一样只说一次
+    private func screenPadIdle() {
+        guard !screenPadTold, onScreen, session.phase == .live else { return }
+        let text: String
+        if !session.gamepadEnabled {
+            text = L.t("gamepad_screen_off")
+        } else if session.gamepadState == nil {
+            text = L.t("gamepad_screen_unknown")
+        } else {
+            return
+        }
+        screenPadTold = true
+        app.show(text)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         session.decoder.setLayer(video.displayLayer)
         becomeFirstResponder()
+        onScreen = true
+        gamepadsChanged()
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "AirhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "AirhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
@@ -347,6 +431,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         super.viewWillDisappear(animated)
         game.releaseAll()
         releaseKeys()
+        onScreen = false
+        gamepadsChanged()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -382,6 +468,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let l = session.os.isPhone ? nil : app.games.active(session.code)
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
+        // 关掉了游戏按键、换成了没有手柄的方案：对方拔掉画面上的手柄（收起、松开时只是放回原位）
+        if l?.usesPad != true { gamepads?.screen(nil) }
     }
 
     private func updateOverlay() {
@@ -781,8 +869,43 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             keyField.becomeFirstResponder()
         } else {
             keyField.resignFirstResponder()
+            setInputPage(0)
             becomeFirstResponder()
         }
+    }
+
+    /// 键盘那里换成快捷键面板（1）或者系统键盘（0）。面板和刚才的系统键盘一样高，横屏时也不会盖住大半个画面
+    private func setInputPage(_ page: Int) {
+        guard inputPage.selected != page else { return }
+        inputPage.selected = page
+        if page == 1 {
+            let h = systemKeyboardHeight > 0 ? systemKeyboardHeight - view.safeAreaInsets.bottom : 300
+            shortcutsInputView.frame.size.height = min(max(h, 220), view.bounds.height * 0.6)
+        }
+        accessory.view.frame.size.height = 54
+        accessory.view.invalidateIntrinsicContentSize()
+        keyField.inputAccessoryView = page == 1 ? nil : accessory.view
+        keyField.inputView = page == 1 ? shortcutsInputView : nil
+        if keyField.isFirstResponder { keyField.reloadInputViews() }
+    }
+
+    /// 在快捷键面板上添加 / 编辑：编辑页要打字，先收起键盘；关掉之后直接回到快捷键面板（先换面板再打开，不会闪一下系统键盘）
+    private func editShortcut(_ item: SavedShortcut) {
+        let os = session.os
+        setKeyboard(false)
+        let host = UIHostingController(rootView: ShortcutEditor(
+            shortcut: item, os: os,
+            save: { changed in ShortcutStore.shared.upsert(changed, for: os) },
+            close: { [weak self] in
+                self?.dismiss(animated: true) { [weak self] in
+                    self?.setInputPage(1)
+                    self?.setKeyboard(true)
+                }
+            }
+        ))
+        host.overrideUserInterfaceStyle = .dark
+        host.isModalInPresentation = true
+        present(host, animated: true)
     }
 
     @objc private func keyboardFrame(_ n: Notification) {
@@ -791,6 +914,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let local = view.convert(f, from: nil)
             h = max(0, view.bounds.maxY - local.minY)
         }
+        if inputPage.selected == 0, h > 0 { systemKeyboardHeight = h }
         if h == keyboardHeight { return }
         keyboardHeight = h
         // 打字的时候游戏按键收起来（画面缩到键盘上面了，按钮挤在一起也按不准）

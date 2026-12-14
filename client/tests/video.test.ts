@@ -149,3 +149,41 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     (globalThis as any).EncodedVideoChunk = chunks;
   }
 });
+
+test("连续解码队列积压 3 次后通知会话自动切换编码，并始终优先硬件解码", () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const configs: any[] = [];
+  let unsupported = 0, keys = 0;
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 9;
+    constructor(_: any) {}
+    configure(c: any) { configs.push(c); this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() { keys++; },
+    unsupported() { unsupported++; },
+    recovered() {},
+    resized() {},
+  });
+  try {
+    for (let seq = 1; seq <= 3; seq++) {
+      player.push({ seq, key: true, codec: "av1" as const, width: 1920, height: 1080, captureUs: 0 }, new Uint8Array(1));
+    }
+    assert.equal(unsupported, 1, "第三次积压应回退编码");
+    assert.ok(keys >= 3, "每次重新同步都应请求关键帧");
+    assert.ok(configs.length >= 3);
+    assert.ok(configs.every((c) => c.hardwareAcceleration === "prefer-hardware"));
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});

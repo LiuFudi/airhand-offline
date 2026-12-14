@@ -5,7 +5,7 @@
 //! 把画面原样转给浏览器，由浏览器用 WebCodecs 解码。
 //!
 //! 环境变量：
-//! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `127.0.0.1:4433`
+//! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `39.105.40.56:4433`
 //! * `AIRHAND_SERVER_FP`       中转服务器的证书指纹（服务器日志里打印的那个）；不设置则第一次连上时记下服务器的指纹，
 //!   之后只认它（见 [`trust`]）
 //! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认放在 `AIRHAND_WEB_CERT`
@@ -54,7 +54,7 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let server = env_or("AIRHAND_SERVER", "127.0.0.1:4433");
+    let server = env_or("AIRHAND_SERVER", "39.105.40.56:4433");
     let fingerprint = env("AIRHAND_SERVER_FP").unwrap_or_default();
     let name = env_or("AIRHAND_NAME", "Airhand Web");
     let os = format!("{} (web console)", std::env::consts::OS);

@@ -153,6 +153,13 @@ struct SessionMenu: View {
                     row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
                 }
             }
+            // 手柄：对方说了它能不能接才有；点开是开关、现在怎么样、这里用过的手柄
+            if let g = session.gamepadState {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink { GamepadPage(session: session) } label: {
+                    row("gamecontroller.fill", L.t("gamepads"), value: L.t(session.gamepadEnabled && g == .ready ? "on" : "off"))
+                }
+            }
             if computer && !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamePage(app: app, session: session, edit: actions.editGame) } label: {
@@ -180,30 +187,18 @@ struct SessionMenu: View {
 
 // ───────────────────────────── 快捷键 ─────────────────────────────
 
+/// 快捷键页：控制手机时是对方支持的系统操作；控制电脑时是按对方系统的快捷键，可以添加、改（铅笔）、
+/// 点“编辑”后拖动排序、删自己加的。和键盘的快捷键面板是同一份列表（`ShortcutStore`）
 struct ShortcutsPage: View {
     let session: RemoteSession
     @Environment(\.dismiss) private var dismiss
-
-    private var combos: [(String, [String])] {
-        switch session.os {
-        case .mac:
-            return [("combo_cmd_tab", ["MetaLeft", "Tab"]), ("combo_spotlight", ["MetaLeft", "Space"]),
-                    ("combo_mission_control", ["ControlLeft", "ArrowUp"]), ("combo_cmd_w", ["MetaLeft", "KeyW"]),
-                    ("combo_cmd_q", ["MetaLeft", "KeyQ"]), ("combo_force_quit", ["MetaLeft", "AltLeft", "Escape"]),
-                    ("combo_lock_mac", ["ControlLeft", "MetaLeft", "KeyQ"]), ("combo_screenshot_mac", ["MetaLeft", "ShiftLeft", "Digit5"]),
-                    ("combo_copy_mac", ["MetaLeft", "KeyC"]), ("combo_paste_mac", ["MetaLeft", "KeyV"]), ("combo_undo_mac", ["MetaLeft", "KeyZ"])]
-        case .android, .ios:
-            return []
-        default:
-            return [("combo_ctrl_alt_del", ["ControlLeft", "AltLeft", "Delete"]), ("combo_alt_tab", ["AltLeft", "Tab"]),
-                    ("combo_win", ["MetaLeft"]), ("combo_win_d", ["MetaLeft", "KeyD"]), ("combo_win_e", ["MetaLeft", "KeyE"]),
-                    ("combo_win_l", ["MetaLeft", "KeyL"]), ("combo_alt_f4", ["AltLeft", "F4"]),
-                    ("combo_task_manager", ["ControlLeft", "ShiftLeft", "Escape"]), ("combo_copy", ["ControlLeft", "KeyC"]),
-                    ("combo_paste", ["ControlLeft", "KeyV"]), ("combo_undo", ["ControlLeft", "KeyZ"]), ("combo_print_screen", ["PrintScreen"])]
-        }
-    }
+    @State private var editor: SavedShortcut?
 
     var body: some View {
+        let os = session.os
+        let store = ShortcutStore.shared
+        let shortcuts = store.list(for: os)
+        let editable = ShortcutProfiles.supports(os)
         List {
             if let actions = session.hello?.actions, !actions.isEmpty {
                 Section {
@@ -215,13 +210,30 @@ struct ShortcutsPage: View {
                     }
                 }
             }
-            if !combos.isEmpty {
+            if editable {
                 Section {
-                    ForEach(combos, id: \.0) { key, codes in
-                        Button(L.t(key)) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            session.input(Input.chord(codes))
+                    ForEach(shortcuts) { item in
+                        HStack {
+                            Button(item.label()) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                session.input(Input.chord(item.codes))
+                            }
+                            Spacer()
+                            Button { editor = item } label: { Image(systemName: "pencil") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(L.t("shortcut_edit"))
                         }
+                        .deleteDisabled(!item.isCustom)
+                    }
+                    .onMove { source, destination in
+                        var items = shortcuts
+                        items.move(fromOffsets: source, toOffset: destination)
+                        store.save(items, for: os)
+                    }
+                    .onDelete { offsets in
+                        var items = shortcuts
+                        items.remove(atOffsets: IndexSet(offsets.filter { shortcuts[$0].isCustom }))
+                        store.save(items, for: os)
                     }
                 }
             }
@@ -231,6 +243,20 @@ struct ShortcutsPage: View {
         .navigationTitle(L.t("menu_shortcuts"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if editable {
+                    EditButton()
+                    Button { editor = SavedShortcut.custom() } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel(L.t("shortcut_add"))
+                }
+            }
+        }
+        .sheet(item: $editor) { item in
+            ShortcutEditor(shortcut: item, os: os) { changed in store.upsert(changed, for: os) }
+        }
     }
 }
 
@@ -423,6 +449,60 @@ struct PrivacyPage: View {
     }
 }
 
+// ───────────────────────────── 手柄 ─────────────────────────────
+
+/// 把这里接着的手柄插到对方电脑上（和桌面版工具栏的手柄菜单一样）：开关、现在怎么样（接不了的话为什么）、用过的手柄
+struct GamepadPage: View {
+    let session: RemoteSession
+
+    var body: some View {
+        List {
+            if let s = session.gamepadState {
+                Section {
+                    Toggle(isOn: Binding(get: { session.gamepadEnabled }, set: { session.setGamepadEnabled($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("gamepad_toggle"))
+                            Text(Self.hint(s, os: session.os, detail: session.gamepadDetail))
+                                .font(.caption).foregroundStyle(s == .ready ? Theme.sub : Theme.bad)
+                        }
+                    }
+                }
+                Section(L.t("gamepads")) {
+                    let pads = session.gamepads?.pads ?? []
+                    if pads.isEmpty {
+                        Text(L.t("gamepad_none")).foregroundStyle(Theme.sub)
+                    }
+                    ForEach(pads) { p in
+                        HStack {
+                            Text("\(p.pad + 1). \(p.name)")
+                            Spacer()
+                            if !p.rumble { Text(L.t("gamepad_no_rumble")).font(.caption).foregroundStyle(Theme.sub) }
+                        }
+                    }
+                }
+            } else {
+                Text(L.t("session_reconnecting")).foregroundStyle(Theme.sub)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle(L.t("gamepads"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+
+    /// 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）
+    static func hint(_ s: GamepadSupport, os: OsKind, detail: String?) -> String {
+        switch s {
+        case .ready: return L.t("gamepad_ready")
+        case .noDriver: return L.t(os == .linux ? "gamepad_no_driver_linux" : "gamepad_no_driver_windows")
+        case .noPermission: return L.t("gamepad_no_permission")
+        case .failed: return L.t("gamepad_failed", detail ?? "—")
+        case .unsupported: return L.t(os == .mac ? "gamepad_unsupported_mac" : "gamepad_unsupported")
+        }
+    }
+}
+
 // ───────────────────────────── 游戏按键 ─────────────────────────────
 
 struct GamePage: View {
@@ -490,6 +570,7 @@ struct GamePage: View {
             Button(L.t("game_tpl_shooter")) { create(GameTemplates.shooter()) }
             Button(L.t("game_tpl_skills")) { create(GameTemplates.skills()) }
             Button(L.t("game_tpl_arrows")) { create(GameTemplates.arrows()) }
+            Button(L.t("game_tpl_gamepad")) { create(GameTemplates.gamepad()) }
             Button(L.t("game_tpl_blank")) { create(GameTemplates.blank()) }
         }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {

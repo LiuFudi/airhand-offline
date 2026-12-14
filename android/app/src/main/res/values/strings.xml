@@ -42,10 +42,27 @@
     <string name="server_offline">Offline</string>
     <string name="server_connecting">Connecting to the server…</string>
     <string name="server_connected">Connected to the server</string>
+    <string name="network_mode">Network mode</string>
+    <string name="network_relay">Relay</string>
+    <string name="network_lan">LAN</string>
+    <string name="network_relay_desc">Connect with a 6-digit control code through the Airhand relay server</string>
+    <string name="network_lan_desc">Connect directly to the host IP over the local network; the relay server is not used</string>
+    <string name="network_relay_short_desc">Uses the relay server and a 6-digit code</string>
+    <string name="network_lan_short_desc">Direct LAN connection with IP and auth code</string>
+    <string name="server_restore_official">Restore official relay</string>
+    <string name="server_restore_official_desc">Clear the old loopback address, fingerprint, and trust record</string>
+    <string name="server_restore_official_confirm">Restore the relay server to %1$s and clear old loopback and certificate trust settings?</string>
+    <string name="network_mode_hint">The Remote screen can switch modes at any time. LAN mode uses the host authentication code and UDP port 4434 by default.</string>
 
     <!-- Remote tab -->
     <string name="connect_title">Connect to a device</string>
     <string name="connect_hint">Enter the 6-digit control code shown in Airhand on the other device</string>
+    <string name="lan_connect_hint">Enter the host IP address and its 6-digit LAN authentication code</string>
+    <string name="lan_address">Host IP address</string>
+    <string name="lan_auth_code">LAN authentication code</string>
+    <string name="lan_auth_hint">The code shown by the host for offline LAN access</string>
+    <string name="lan_address_invalid">Enter a valid IP address, optionally followed by a port</string>
+    <string name="lan_auth_invalid">The LAN authentication code must be 6 digits</string>
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
@@ -54,6 +71,7 @@
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>
     <string name="copy_code">Copy control code</string>
+    <string name="copy_address">Copy LAN address</string>
     <string name="device_delete_title">Remove device?</string>
     <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>
     <string name="device_deleted">Removed</string>
@@ -117,7 +135,7 @@
     <string name="session_safety">Safety code %1$s</string>
     <string name="pairing_title">Enter the pairing code</string>
     <string name="pairing_label">Pairing code</string>
-    <string name="pairing_hint">The 6-digit pairing code shown on the other device (in the Airhand tray menu on a computer, under Share screen in Airhand on a phone). It remembers this phone once paired</string>
+    <string name="pairing_hint">The 6-digit pairing code shown on the other device (on Airhand\'s home page on a computer, under Share screen in Airhand on a phone). It remembers this phone once paired</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>
@@ -288,6 +306,42 @@
     <string name="session_waiting_host_detail">It connects again automatically when the device is back online</string>
     <string name="session_ended">The connection ended</string>
     <string name="session_active">Connected · tap to return to the remote screen</string>
+
+    <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
+    <string name="terminal">Terminal</string>
+    <string name="terminal_open">Open a terminal (no screen)</string>
+    <string name="terminal_connect_hint">Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen</string>
+    <string name="terminal_active">Terminal · tap to return</string>
+    <string name="terminal_opening">Opening the terminal…</string>
+    <string name="terminal_exited">The program in the terminal exited</string>
+    <string name="terminal_exited_code">The program in the terminal exited (exit code %1$d)</string>
+    <string name="terminal_failed">Can\'t open the terminal</string>
+    <string name="terminal_restart">Open the terminal again</string>
+    <string name="terminal_gap">… some output while disconnected was too much to keep …</string>
+    <string name="terminal_new_shell">(The previous terminal is gone, this is a new one)</string>
+    <string name="terminal_expired">The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…</string>
+    <string name="terminal_redrawn">(The display restarted, earlier output isn\'t shown)</string>
+    <string name="terminal_font_smaller">Smaller text</string>
+    <string name="terminal_font_larger">Larger text</string>
+    <string name="terminal_font_size">Text size %1$d</string>
+    <string name="terminal_copy">Copy text</string>
+    <string name="terminal_copy_hint">Select the part you want, or copy it all</string>
+    <string name="terminal_copy_all">Copy all</string>
+    <string name="terminal_copy_empty">Nothing to copy yet</string>
+    <string name="terminal_paste">Paste</string>
+    <string name="terminal_bottom">Jump to the latest output</string>
+    <string name="terminal_minimize">Back (the terminal stays open)</string>
+    <string name="terminal_close">Close terminal</string>
+    <string name="terminal_close_title">Close the terminal?</string>
+    <string name="terminal_close_text">Programs running in the terminal on “%1$s” will end.</string>
+    <string name="terminal_replace_title">Close the open terminal?</string>
+    <string name="terminal_replace_text">Only one terminal can be open at a time. Programs running in the terminal on “%1$s” will end.</string>
+    <string name="terminal_help">Swipe to scroll back, pinch to change the text size, long-press to copy text. Ctrl and Alt on the key bar apply to the next key (tap twice to lock). If the connection drops it reconnects by itself: the programs keep running and the output catches up</string>
+    <string name="terminal_error_unavailable">The remote computer can\'t open a terminal (%1$s)</string>
+    <string name="terminal_error_no_user">Nobody is signed in on the remote computer (it\'s at the sign-in screen): the terminal runs as the signed-in user</string>
+    <string name="terminal_error_too_many">Too many terminals are open on the remote computer, close some first</string>
+    <string name="terminal_error_expired">The terminal to resume is gone</string>
+    <string name="terminal_error_spawn_failed">Couldn\'t start the shell: %1$s</string>
     <string name="disconnect_title">Disconnect?</string>
     <string name="disconnect_text">Disconnect from “%1$s”.</string>
     <string name="latency_ms">%1$d ms</string>
@@ -340,6 +394,13 @@
 
     <!-- Privacy mode (Windows and Mac hosts): the remote monitors go blank and its keyboard and mouse stop working, only you see and control it -->
     <string name="privacy_toggle">Privacy mode</string>
+    <string name="privacy_display_mode">Virtual display resolution and refresh rate</string>
+    <string name="privacy_resolution">Resolution</string>
+    <string name="privacy_refresh_rate">Refresh rate</string>
+    <string name="privacy_controller_resolution">Match this controller (%1$d ? %2$d)</string>
+    <string name="privacy_controller_refresh">Match this controller (%1$d Hz)</string>
+    <string name="privacy_controller_mode">Match this controller (%1$d ? %2$d @ %3$d Hz)</string>
+    <string name="privacy_mode_hint">Resolution and refresh rate are selected independently. Unsupported refresh rates fall back automatically.</string>
     <string name="privacy_off">Blanks all of the remote computer\'s monitors and disables its keyboard and mouse, so only you can see and control it (the picture moves to a virtual display). Turns off by itself after you disconnect</string>
     <string name="privacy_off_mac">Blanks all of the remote Mac\'s displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect</string>
     <string name="privacy_starting">Turning on: the remote computer is switching to a virtual display, this takes a few seconds</string>
@@ -350,6 +411,25 @@
     <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to block its keyboard and mouse)</string>
     <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
+
+    <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->
+    <string name="gamepads">Gamepads</string>
+    <string name="gamepad_toggle">Plug gamepads into the remote computer</string>
+    <string name="gamepad_ready">Each gamepad connected here shows up on the remote computer as an Xbox 360 controller. Games can make it vibrate</string>
+    <string name="gamepad_no_driver_windows">The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand</string>
+    <string name="gamepad_no_driver_linux">The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there</string>
+    <string name="gamepad_no_permission">Airhand on the remote computer can\'t use /dev/uinput: install Steam\'s controller rules (steam-devices) or add the udev rule from the Airhand docs</string>
+    <string name="gamepad_failed">The remote computer couldn\'t plug in a virtual gamepad (%1$s). It tries again when you use the gamepad</string>
+    <string name="gamepad_unsupported">The remote computer can\'t take gamepads</string>
+    <string name="gamepad_unsupported_mac">The remote is a Mac: macOS doesn\'t allow virtual gamepads</string>
+    <string name="gamepad_none">Press a button on a gamepad connected to this device to use it</string>
+    <string name="gamepad_item">%1$d. %2$s</string>
+    <string name="gamepad_no_rumble">%1$d. %2$s (can\'t vibrate)</string>
+    <string name="gamepad_refused">The gamepad isn\'t sent to the remote computer: %1$s</string>
+    <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
+    <string name="gamepad_screen">On-screen gamepad (game keys)</string>
+    <string name="gamepad_screen_off">The on-screen gamepad isn\'t sent: Gamepads is turned off in the menu (Keyboard &amp; input)</string>
+    <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
     <string name="game_show">Show on the screen</string>
@@ -372,6 +452,8 @@
     <string name="game_tpl_skills_desc">Q W E R, D F, items 1–4, B, Space; tap the picture to click</string>
     <string name="game_tpl_arrows">Arrow keys (platformer / emulator)</string>
     <string name="game_tpl_arrows_desc">Arrow-key joystick, Z X C, Space, Enter, Esc</string>
+    <string name="game_tpl_gamepad">Gamepad (Xbox)</string>
+    <string name="game_tpl_gamepad_desc">An on-screen Xbox 360 controller: both sticks, D-pad, A B X Y, LB RB LT RT, Back, Start. The remote computer needs to take gamepads</string>
     <string name="game_tpl_blank">Blank</string>
     <string name="game_tpl_blank_desc">Add your own buttons</string>
     <string name="game_add">Add</string>
@@ -400,6 +482,10 @@
     <string name="game_sprint_none">Nothing</string>
     <string name="game_floating">Center where you touch</string>
     <string name="game_floating_desc">Your thumb doesn\'t need to land in the middle</string>
+    <string name="game_pad_dpad">D-pad</string>
+    <string name="game_pad_left_stick">Left stick</string>
+    <string name="game_pad_right_stick">Right stick</string>
+    <string name="game_pad_note">Gamepad controls go to a virtual Xbox 360 controller on the remote computer (like a gamepad connected here), so it needs to take gamepads (Windows: usbip-win2)</string>
     <string name="game_opacity">Opacity</string>
     <string name="game_look_speed">View turning speed</string>
     <string name="game_look_speed_desc">For dragging on empty space and on buttons that turn the view</string>
@@ -417,6 +503,7 @@
     <string name="game_group_nav">Arrows and editing</string>
     <string name="game_group_symbols">Symbols</string>
     <string name="game_group_numpad">Numpad</string>
+    <string name="game_group_pad">Gamepad (Xbox)</string>
     <string name="game_mouse_left">L-click</string>
     <string name="game_mouse_right">R-click</string>
     <string name="game_mouse_middle">M-click</string>
@@ -433,9 +520,18 @@
     <string name="game_tip_look_desc">Turns the view when the game hides the cursor; otherwise works as usual</string>
     <string name="game_tip_aim">Hold fire and drag</string>
     <string name="game_tip_aim_desc">Fire and aim at the same time</string>
+    <string name="game_tip_pad">Gamepad buttons</string>
+    <string name="game_tip_pad_desc">A B X Y, sticks, D-pad: an on-screen Xbox controller plugged into the remote computer</string>
     <string name="game_tip_edit">Menu → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
 
     <!-- Shortcuts -->
+    <string name="shortcut_add">Add shortcut</string>
+    <string name="shortcut_edit">Edit</string>
+    <string name="shortcut_name">Name</string>
+    <string name="shortcut_pick">Choose keys</string>
+    <string name="shortcut_move_up">Move up</string>
+    <string name="shortcut_move_down">Move down</string>
+    <string name="shortcut_done">Done</string>
     <string name="combo_ctrl_alt_del">Ctrl + Alt + Del</string>
     <string name="combo_alt_tab">Alt + Tab switch windows</string>
     <string name="combo_win">Win Start menu</string>
@@ -530,11 +626,12 @@
     <string name="problem_server_timeout">The server didn\'t answer in time</string>
     <string name="problem_host_offline">The device is offline</string>
     <string name="problem_host_key_changed">The other device\'s identity differs from the last connection: it may have reinstalled Airhand, or someone may be impersonating it. Once you\'ve confirmed it was reinstalled, enter its current pairing code to pair again</string>
-    <string name="problem_pairing_required">First connection to this device: enter its pairing code, shown in the Airhand tray menu on a computer or under Share screen in Airhand on a phone</string>
+    <string name="problem_pairing_required">First connection to this device: enter its pairing code, shown on Airhand\'s home page on a computer or under Share screen in Airhand on a phone</string>
     <string name="problem_pairing_failed">Wrong pairing code, check the one shown on the other device</string>
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand on this phone</string>
     <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand</string>
+    <string name="problem_terminal_unavailable">The other device doesn\'t offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand\'s Settings → This device), or it can\'t (phones)</string>
     <string name="problem_host_ended">The other side ended the session</string>
     <string name="problem_host_unresponsive">The other device stopped responding</string>
     <string name="problem_kicked">The other side disconnected you</string>

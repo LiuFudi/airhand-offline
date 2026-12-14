@@ -1,5 +1,6 @@
 package app.airhand.android.data
 
+import app.airhand.android.core.NetworkMode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,7 +12,19 @@ class SavedDeviceTest {
     fun ctrlCommandSwapIsOffByDefaultAndRemembered() {
         val old = SavedDevice.parse(JSONObject().put("code", "482913").put("hostOs", "macOS"))
         assertFalse(old.swapCtrlCommand)
+        assertEquals(NetworkMode.ONLINE, old.networkMode)
         val on = old.copy(swapCtrlCommand = true)
         assertEquals(on, SavedDevice.parse(on.toJson()))
+    }
+
+    @Test
+    fun lanDeviceRemembersAddressAndAuthCode() {
+        val lan = SavedDevice(
+            code = "192.168.100.169:4434",
+            networkMode = NetworkMode.OFFLINE,
+            authCode = "123456",
+            hostName = "Windows VDD",
+        )
+        assertEquals(lan, SavedDevice.parse(lan.toJson()))
     }
 }

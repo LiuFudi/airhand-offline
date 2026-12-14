@@ -96,6 +96,18 @@ flowchart LR
 - **单独的窗口**（`client/src/lib/popout.ts`）：一路画面可以放到主窗口用 `window.open` 打开的同源空白页里（桌面版由控制台窗口的 `on_new_window` 建成 Tauri 窗口，`client/src-tauri/src/popout.rs`）。窗口里的东西都由主窗口建：那一路换一个建在新窗口里的 canvas 交给同一个 Worker（交出去的 canvas 不能挪窗口，Worker 换上新的解码器、自己要关键帧），鼠标键盘是挂在那边的另一个 `RemoteInput`，工具栏由主窗口的 React 用 portal 渲染进去。连接、解码都还是那一份；每一路要的分辨率按它所在窗口的大小和缩放算，主窗口里拼的是剩下的几路
 - Android 被控端只有一块屏幕（`streams` 是 1，控制台不显示“同时显示所有显示器”）；Android 控制端只看一个显示器
 
+### 远程终端
+
+只想跑命令行程序时不传画面（协议见 `crates/airhand-proto/src/terminal.rs`）：
+
+- **终端会话**：控制端在握手的介绍里带上 `terminal`（`ControllerIntro::terminal`）。被控端不提供终端（手机，或者本机用户关掉了“允许远程终端”，`Gate::terminal`）时在握手的决定里拒绝（`Refusal::TerminalUnavailable`），控制端不自动重连。认证和桌面会话完全一样。被控端只发 `Hello`，不采集、不编码；桌面版的平台部分是另一个类型（`host::Either`，`client/src-tauri/src/host/terminal/`），会话期间只要求系统不空闲睡眠
+- **消息**都在控制通道上（`ControllerMsg::Terminal` / `HostMsg::Terminal`）：开终端、输入、改大小、确认、关掉；输出、开好了、退出了、开不了。一个会话可以开好几个终端，用控制端分配的编号区分。直连通着时控制通道两条路都发，按键和回显走先到的那条
+- **流量控制**：输出按字节编号，被控端发出去、没确认的不超过 128 KiB，再多就不从伪终端读了（终端里的程序写不进去就等着，和 SSH 的通道窗口一样）。控制台的 xterm.js 画完一段才确认（`terminalAck`），所以输出不会在中转、控制端服务、浏览器的队列里越积越多，Ctrl+C 马上起作用
+- **断线重连**：会话断了（不是正常断开）被控端把终端留 30 分钟（`airhand_link::host::terminal::GRACE`），这期间一直读，只留最近的 1 MiB。控制端重连之后带着开好时给的凭证和收到了哪里再开，从那里接着发；凭证绑着控制端的公钥，别人拿不走。正常断开、本机用户断开所有控制端、关掉“允许远程终端”时马上结束
+- **伪终端**：macOS / Linux 是 `openpty` + 登录 shell（`setsid`、`TIOCSCTTY`）；Windows 是 ConPTY。服务里的被控端是 SYSTEM，ConPTY 的宿主和里面的程序又得是同一个用户：它以控制台会话里登录的用户的身份（`WTSQueryUserToken`、`CreateEnvironmentBlock`）运行助手 `airhand.exe --terminal`，只让它继承两个管道（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`），终端开在助手里，经它的标准输入输出收发（`client/src-tauri/src/host/terminal/helper.rs`）
+- 控制端服务把输出解成文字交给界面（一个 UTF-8 字符被拆在两条里时前半截留到下一条），同时告诉界面这些文字是几个字节，界面按字节确认。控制台的终端（`client/src/lib/terminal.ts`）和 xterm.js 一起按需加载
+- **手机上**（Android 的 `controller/TerminalSession.kt`、iOS 的 `Terminal/TerminalSession.swift`）：连接、重连、开终端、接回、确认和控制台一样，命令就是控制台的那几个（`terminalOpen` 等，经 `airhand-mobile` 的 `Ctl::call`）。显示用同一个 xterm.js：`client/mobile-terminal/` 是一个普通页面（不是模块，Android 的 WebView 从 `file:///android_asset` 打开模块脚本加载不了），构建时和 `client/node_modules` 里的 xterm.js 一起拷进 App（Android 的 `terminalAssets` 任务、iOS 的 `scripts/terminal-page.sh`），用 WebView / WKWebView 打开，和原生之间用 JSON 消息互相调用（见 `terminal.js` 开头）。页面属于会话、不属于界面：离开终端界面再回来内容还在；页面的进程被系统收回了就换一个新的，把没确认的都确认掉，再让程序重画一遍。键盘在原生那边（看不见的输入框，和远程画面一样处理输入法组字），打的字、快捷键栏上的键交给页面，按终端现在的模式（应用光标键）换成字节（`keys.js`）。弹出软键盘时终端**不改大小**：键盘盖在终端上，页面把光标所在的行挪到键盘上面。每开关一次键盘就改一次大小的话，claude 这类程序每次都整屏重画，Windows 的 ConPTY 在接回终端之后改大小还会和 xterm 对不上光标的位置。手势在页面里处理：一个手指滑是往回看（全屏的程序里是上下键，程序要鼠标时是滚轮事件），点一下弹出键盘，长按复制文字，两个手指捏改字号
+
 ### 协议的演进
 
 - **两个版本，都必须精确匹配**：`ClientHello` / `ServerHello` 各报一个信令版本，中转不处理不同版本的后续请求。会话版本在端到端握手里校验，中转不解析。没有版本区间、降级分支或协议能力位。
@@ -159,11 +171,11 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 屏幕采集 | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM 共享内存 + DAMAGE 变化通知，RandR 多显示器 | MediaProjection（虚拟显示器直接输出到编码器） |
 | 光标形状 | DXGI | NSCursor | XFIXES | — |
 | 光标画进画面（游戏模式） | 桌面复制的硬件光标，只读回光标那一块叠上去（显卡上的画面） | ScreenCaptureKit 的 `showsCursor` | XFIXES 光标图像 + 定时查询指针位置 | — |
-| 视频编码 | Media Foundation 硬件编码，OpenH264 兜底 | VideoToolbox 硬件编码（H.264 / HEVC），OpenH264 兜底 | OpenH264 | MediaCodec（优先硬件编码器） |
+| 视频编码 | Media Foundation 硬件编码，OpenH264 兜底 | VideoToolbox 硬件编码（H.264 / HEVC），OpenH264 兜底 | GStreamer VA-API / NVENC 硬件编码（H.264 / HEVC / AV1），OpenH264 兜底 | MediaCodec（优先硬件编码器） |
 | 输入注入 | SendInput（扫描码；相对移动同真实鼠标） | CGEvent（虚拟键码；相对移动带移动量） | XTEST（evdev 物理键码；相对移动） | 无障碍服务（手势、系统操作、文字输入） |
 | 光标隐藏（自动模式改用相对移动） | DXGI + `GetCursorInfo`（拖动、缩放窗口时画进画面里的软件光标不算隐藏） | 检测不到（用游戏模式） | XFIXES（全透明光标） | — |
 | 声音采集 | WASAPI 环回 | ScreenCaptureKit（系统混音） | PulseAudio / PipeWire 的输出监视器 | AudioPlaybackCapture（Android 10+） |
-| 控制端的麦克风 | Steam Streaming Microphone（WASAPI，见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
+| 控制端的麦克风 | 经 usbip-win2 插上的 USB 麦克风（见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
 | 剪贴板 | 剪贴板序号检测变化 | NSPasteboard 变化计数 | XFIXES 选择所有者变化通知 | 只能写入（控制端 → 手机） |
 | 剪贴板里的文件（见[剪贴板里的文件](#剪贴板里的文件)） | OLE 虚拟文件（托盘放、托盘读） | 菜单栏接收，本地复制发出 | FUSE + X11 剪贴板 | content URI；手机的文件用分享菜单发 |
 | 控制台界面 | WebView2 | WKWebView | WebKitGTK（WebCodecs 由 GStreamer 解码） | Jetpack Compose（MediaCodec 解码） |
@@ -179,13 +191,14 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | `airhand.exe --agent` | SYSTEM，控制台会话 | 被控端：连接服务器、采集、编码、注入键鼠、声音、剪贴板 |
 | `airhand.exe --install` / `--install-user` | 管理员 / 登录的用户 | 安装程序复制完文件后调用：为所有用户安装时注册并启动服务，仅为当前用户安装时记下安装位置；都按 `config.toml` 设置自动启动 |
 | `airhand.exe --stop` / `--uninstall` | 安装程序的身份 | 升级前停下这一份 Airhand（服务、托盘）；卸载时删除这一份注册的东西。只动属于这个 airhand.exe 的东西，两种安装方式通用 |
+| `airhand.exe --terminal` | 控制台会话里登录的用户 | 远程终端的助手：被控端（SYSTEM）以登录的用户的身份运行它，终端开在它里面，经标准输入输出收发（见[远程终端](#远程终端)） |
 
 仅为当前用户安装时没有系统服务（`client/src-tauri/src/winsvc/user.rs`）：被控端和 macOS、Linux 一样在托盘进程里运行，所以下面说的安全桌面、命名管道都用不上，锁屏、登录界面和 UAC 确认框不能控制。一台电脑上只该有一份 Airhand 运行被控端：安装程序按已有的安装升级（`client/src-tauri/windows/hooks.nsh`），别的用户为所有用户安装之后，仅为当前用户安装的那份让开。托盘在命名事件 `Local\Airhand.Quit` 上等着被叫退出，安装程序也看它在不在，决定升级后要不要重新打开托盘。
 
 - 桌面复制和 `SendInput` 只对调用线程所在的桌面有效。UAC 确认框、锁屏和登录界面在安全桌面 `Winlogon` 上，只有 SYSTEM 能打开；采集线程和注入线程在用之前先切到当前接收输入的桌面上（`client/src-tauri/src/host/desktop.rs`）
 - 双显卡电脑（核显 + 独显的笔记本）：进程有显卡偏好（设置 → 图形里按程序选的、电源设置、显卡驱动的切换配置）时，DXGI 把接在另一块显卡上的显示器“搬”到偏好的显卡下面，放一个虚拟输出；对它桌面复制一定是 `DXGI_ERROR_UNSUPPORTED`（0x887A0004）。只选一种偏好也不行：显示器分别接在两块显卡上时总有一块被搬走，SYSTEM 身份的被控端也不受用户的按程序设置管。所以被控端进程（服务里的 `--agent`，或者托盘里的被控端）一启动、用到 DXGI 之前，就把本进程里的 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 换成总是回答“没有偏好”的函数（和 Sunshine 的做法一样）：DXGI 不再搬显示器，每块显示器在真正接着它的显卡上复制（`client/src-tauri/src/host/capture/dxgi/hybrid.rs`）。这是没有公开的系统接口：函数开头不是预期的系统调用代码时不动它，只记一条警告。实测（RTX 4080 Laptop + Intel 核显，屏幕接在独显上）：给程序选“省电”时以前报 0x887A0004，现在三种偏好都能采集
 - 托盘和被控端之间是每个会话一个的命名管道（`\\.\pipe\airhand-host-<会话>`），每行一条 JSON 消息。只有交互登录的用户能连接，不能再开一个同名管道实例冒充被控端，托盘还会核对管道属于 SYSTEM
-- 剪贴板里的文件交给托盘（`client/src-tauri/src/winsvc/clip.rs`，管道 `\\.\pipe\airhand-clip-<会话>`，安全设置同上）：SYSTEM 进程放进剪贴板的数据对象资源管理器调不了，所以对方复制的文件由托盘放、托盘粘贴时经管道向被控端取；本机复制的文件由托盘以登录的用户的身份读，不然控制端能借 SYSTEM 读到这个用户读不了的文件；剪贴板里复制了哪些文件也由托盘读：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到（文字看得到）。没有托盘时只同步文本
+- 剪贴板里的文件交给托盘（`client/src-tauri/src/winsvc/clip.rs`，管道 `\\.\pipe\airhand-clip-<会话>`，安全设置同上）：SYSTEM 进程放进剪贴板的数据对象资源管理器调不了，所以对方复制的文件由托盘放、托盘粘贴时经管道向被控端取；本机复制的文件由托盘以登录的用户的身份读，不然控制端能借 SYSTEM 读到这个用户读不了的文件；剪贴板里复制了哪些文件也由托盘读：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到（文字看得到）。没有托盘时不同步文件列表
 - 服务和被控端没有控制台：日志用 `OutputDebugString` 输出（见开发文档的[调试 Windows 服务](development.zh-CN.md#调试-windows-服务)）
 
 ### 虚拟显示器、防窥模式、不熄屏
@@ -207,7 +220,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 采集 | 只在画面变化时产生帧（Windows 靠 DXGI，macOS 靠 ScreenCaptureKit，X11 靠 DAMAGE），静止的桌面几乎不占带宽。帧率按画面自己的时间戳节流（`client/src-tauri/src/host/pace.rs`，Android 同样），不按上一帧处理完的时刻，处理花的时间不会累积成延迟，也不会每隔一阵跳掉一帧 |
 | 静止后补画质 | 画面大面积变化（切换窗口、滚动）的那一帧只能分到大约一帧的码率，文字是糊的。画面停下来 200 ms 后把最后一帧再编几次，编码器只补残差，几帧之内就接近原画（补到编码器不再输出有意义的数据为止，最多 8 帧），之后就不再发帧 |
 | 预处理 | **GPU 零拷贝**：画面不离开显卡。Windows 把桌面复制的画面复制进自己的纹理，硬件编码器在同一个 D3D11 设备上用 `ID3D11VideoProcessor` 缩放、旋转、转成 NV12（BT.709 有限范围），`MFCreateDXGISurfaceBuffer` + `IMFDXGIDeviceManager` 直接交给硬件 MFT（只用和采集同一块显卡上的编码器）；macOS 让 ScreenCaptureKit 直接按编码尺寸输出 NV12，`CVPixelBuffer` 原样交给 VideoToolbox。省掉了读回、几十 MB 的拷贝、CPU 缩放和色彩转换（`client/src-tauri/src/host/encoder/mod.rs`）<br>**CPU 回退**（软件编码、显卡不支持或 Linux）：内存里的画面按需用 `fast_image_resize` 缩放（SIMD，按行分条并行处理），再用 `yuvutils-rs` 把 BGRA 转成 NV12/I420，缓冲区复用。 |
-| 编码 | **硬件优先**：Media Foundation 硬件编码器（NVENC / Quick Sync / AMF），支持 **AV1 / HEVC / H.264**，低延迟模式、无 B 帧、超长 GOP；macOS 上是 VideoToolbox（H.264 / HEVC，H.264 用低延迟码率控制）；没有硬件编码器时回退到 **OpenH264 屏幕内容模式**。格式按 **AV1 > HEVC > H.264** 的优先级，自动选用双方都支持（对方能编码、本机能解码）的里压缩率最高的 |
+| 编码 | **硬件优先**：Media Foundation 硬件编码器（NVENC / Quick Sync / AMF），支持 **AV1 / HEVC / H.264**，低延迟模式、无 B 帧、超长 GOP；macOS 上是 VideoToolbox（H.264 / HEVC，H.264 用低延迟码率控制）；Linux 上是基于 GStreamer 的 **VA-API / NVENC**（H.264 / HEVC / AV1）；没有硬件编码器时回退到 **OpenH264 屏幕内容模式**。格式按 **AV1 > HEVC > H.264** 的优先级，自动选用双方都支持（对方能编码、本机能解码）的里压缩率最高的 |
 | 码率控制 | 控制端每帧都回 ACK，被控端限制**在途字节**（≈ 码率 ×（基础 RTT + 50 ms）），网络慢时等待并**跳到最新一帧**，不会越积越卡；码率每次确认都按量到的排队时延和带宽调整（等前面的帧重传也算排队：丢包、被限速时马上降，延迟优先）。估计丢包率超过 10% 也降、超过 2% 时不再加 |
 | 传输 | QUIC + **BBR**；控制、画面使用独立的有界队列和 QUIC 流，声音走 QUIC 数据报，避免视频流内的丢包 / 背压阻塞其它流。画面每帧一条流（[帧流](#帧流与参考帧失效)），一帧丢了包不挡后面的帧。仍共享连接带宽；控制台最后一段（桌面版在本机）仍是单条 WebSocket。打得通[直连](#直连)、并且它不比中转慢时，画面和声音走直连，不经过服务器 |
 | 丢包恢复 | QUIC 重传。持续缺帧时被控端按每路的 `Lost` 反馈放弃过时帧，从已交付的长期参考帧恢复，或发送关键帧。 |
@@ -239,16 +252,28 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 | 环节 | 做法 |
 |---|---|
-| 状态 | 被控端在 `Hello` 之后说它能不能接（`HostMsg::Mic`：不支持 / 没有虚拟麦克风 / 能接 / 别的控制端在用 / 出错了，带技术信息），之后有变化再说。控制台只在能接时显示麦克风按钮 |
+| 状态 | 被控端在 `Hello` 之后说它能不能接（`HostMsg::Mic`：不支持 / 缺驱动 / 在准备 / 能接 / 别的控制端在用 / 出错了，带技术信息），之后有变化再说。控制台只在能接时显示麦克风按钮。用 Steam Streaming Microphone 的旧版本 Windows 被控端还可能说没有设备 / 没有 Steam / 驱动没装好 |
 | 采集 | 只在用户打开、而且正在查看这个会话时：`getUserMedia`，打开浏览器的回声消除、降噪和自动增益（远程的声音从这台电脑的扬声器放出来，不会再被录回去）→ AudioWorklet 混成单声道、换成 48 kHz，每 20 ms 一块直接交给控制台的 Worker（`client/src/lib/mic.ts`、`mic-worklet.ts`） |
 | 编码 | Worker 里 WebCodecs 编 Opus，48 kHz 单声道 32 kbps，每包 20 ms；和被控端的声音包同一个格式（`media.ts` 的 `audioPacket`），以二进制 WebSocket 消息 `2 \| sid \| 声音包` 交给控制端服务（`mic-encoder.ts`） |
 | 传输 | 控制端服务和被控端一样给每个数据报带上之前几包的副本、加密成声音数据报（控制端 → 被控端用自己的密钥），走画面来的那条路（直连或中转）。控制端服务、中转跟不上时丢包 |
 | 播放 | 被控端的读任务解密、去掉副本，直接交给平台（`airhand_link::host::MicSink`）。各桌面平台共用的播放线程解码（连着丢了不超过 3 包时用 Opus 的丢包补偿补上），抖动缓冲 60 ms（卡了一阵之后积压的丢掉，延迟不会越积越多），设备里一直排着 40 ms（`client/src-tauri/src/host/mic/`） |
-| 虚拟麦克风 | Windows：Steam 远程同乐的虚拟声卡 **Steam Streaming Microphone**，按接口名找（不按随系统语言变的显示名）。写进它“扬声器”一边的字节原样从“麦克风”一边出来，不换格式，所以两边的格式必须一样：两边的默认格式一样时用共享模式（系统换格式）；不一样时用独占模式按“麦克风”一边的格式写（测试的这台电脑上扬声器一边是 48 kHz 立体声、麦克风一边是 44.1 kHz 单声道：按扬声器的格式写，1 kHz 的声音会变成 459 Hz）。只在有控制端打开麦克风期间打开，同一时刻只给一个控制端。缺少设备时从本机 Steam 安装麦克风驱动，设备就绪后开始转发 |
+| Windows 虚拟麦克风 | **Airhand Microphone**：[airhand-dock](https://github.com/sqlpxc/airhand-dock) 提供、经 usbip-win2 插上的 USB Audio Class 1.0 麦克风（48 kHz 单声道 16 位），和手柄插在同一个 dock 上（`client/src-tauri/src/host/mic/usb.rs`）。系统用自带的 `usbaudio.sys`：除了 usbip-win2 不用装驱动，不要管理员权限，不用独占模式，不改声音设置。它的队列按时间清空，不管有没有程序在录，排着的就是延迟。控制端第一次打开麦克风时插上；Windows 发布了录音设备（按接口名找，不按随系统语言变的显示名）才算能接：一秒左右，一台电脑第一次插上时约 6 秒（Windows 要装好设备，录音设备会停用一下再回来）。关掉麦克风（或者切到别的连接）时不拔，选了它的程序不会换成别的麦克风：它就是一个静音的麦克风。打开过它的会话都结束了才拔：正常结束的马上拔，断掉的等 30 秒没连回来再拔。USB 序列号固定，Windows 每次都认得它，程序里的选择、默认设备的设置都还在 |
 | Mac / Linux 虚拟麦克风 | Mac 只截取本进程的单声道输出，用 `CATapMuted` 静音扬声器，并将 tap 作为 Airhand Microphone 的输入。Linux 通过 PipeWire 发布客户端持有的 `Audio/Source` 节点。录音回调从有界缓冲区取样，欠载时填静音。 |
 
 `e2e_mic` 让协议级控制端通过真实中转发送 1 kHz 测试音，并故意丢弃一些数据报。测试从各平台的系统录音设备录回声音，检查频率和连续性。`native_mic_cleanup` 检查 Mac 和 Linux 的强退恢复、断开和卸载。
 
+## 手柄
+
+控制端的手柄作为有线 Xbox 360 手柄插到被控端上（见 `airhand_proto::session` 的“手柄”）：
+
+| 环节 | 怎么做 |
+|---|---|
+| 状态 | 桌面被控端在 `Hello` 之后说它能不能接手柄（`HostMsg::Gamepad`：不支持 / 缺驱动 / 没有权限 / 能接 / 出错了，带技术信息），之后有变化再说。不说的被控端（手机）不接手柄，控制端也就不发 |
+| 采集 | 控制台：Gamepad API，整个网页一个轮询（每 4 ms），交给正在查看的会话（`client/src/lib/gamepad.ts`）；Android：手柄设备的按键和摇杆事件（`controller/Gamepads.kt`，电视也是）；iOS：GameController（`Controller/Gamepads.swift`）。都换成 XInput 的格式（按钮按位置、扳机 0–255、摇杆 Y 向上为正）。手机上游戏按键里画面上的手柄（手柄的按钮、摇杆，`GameControls.kt` / `GameLayer.swift`）是同一个 `Gamepads` 里的又一个手柄：按着的手柄按钮、推着的摇杆拼成它的状态，第一次按下时分编号，方案里没有了就拔掉 |
+| 传输 | 和键盘鼠标一样是控制通道上的输入（`InputEvent::Gamepad` 是一个手柄完整的状态，`GamepadRemoved` 拔掉它）。只在变了的时候发（摇杆不到量程 1/1024 的抖动不算）；每个队列里同一个手柄、按钮一样的相邻状态只留最后一个，不会越过按钮的变化。过时的输入换成“释放所有按键”，对方把手柄都放回原位。按着不动的手柄不会再发什么，所以控制端服务把不在原位的手柄每 500 ms 再发一次，自己丢掉排着的输入时补的“释放所有按键”里带着每个手柄现在的样子（以及丢掉的“拔掉了”）；过时的 `GamepadRemoved` 被控端照样执行。界面不再把手柄交给一个会话之前，先让它把手柄放回原位 |
+| 虚拟手柄 | [airhand-dock](https://github.com/sqlpxc/airhand-dock)（`client/src-tauri/src/host/gamepad.rs`）：整个进程一个，和 Windows 的麦克风共用，第一次用时打开（`host/dock.rs`）；插拔都在一个线程上（插一个要几十毫秒）。Windows：usbip-win2 把本机回环 USB/IP 服务器上的设备插上，系统用自带的 `xusb22` 驱动，安装包带着 usbip-win2 自己的安装程序、安装时问要不要装（`client/src-tauri/windows/usbip/`）；Linux：root 时用 `vhci-hcd`，否则用 `uinput`，airhand-dock 自己当 USB 主机、做 `xpad` 驱动做的事。macOS 不行 |
+| 归属 | 手柄属于控制端（端到端握手里的身份），不属于会话：断线重连接着用。它的最后一个会话正常结束时马上拔掉，断掉的等 30 秒没连回来再拔 |
+| 震动 | airhand-dock 报告游戏设置的马达，被控端发 `HostMsg::Rumble` 给这个控制端最新的会话（每个手柄只留最新值，排在前面）。控制台用 `vibrationActuator`（震着时每 4 秒重放），Android 用手柄设备的振动器，iOS 用手柄两侧的 CoreHaptics；画面上的手柄用手机自己的马达 |
 ## 音画同步（可选，默认关闭）
 
 声音要经过抖动缓冲，画面则是一到就显示，所以默认声音会比画面晚一点：实测约 **70 ms**（同机、本地中转、4K 屏输出 1080p；单次 49~78 ms）。操作电脑时几乎察觉不到，看视频时可能会。
@@ -265,6 +290,8 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 ## 剪贴板里的文件
 
 在一边复制文件、文件夹，到另一边粘贴，两个方向都行。**复制时只发清单，粘贴时才传内容**：复制一个很大的文件夹不会马上开始传，不粘贴就一个字节都不传。协议在 `airhand_proto::files`，两端共用的实现在 `airhand_link::files`（一个会话一个 `Files`，被控端、控制端都既能给又能取）。开关沿用剪贴板同步：控制端关了同步，文件也不同步。
+
+**剪贴板里的位图**也走文件流，不塞进大块消息。发送方公告内存里的 `clipboard.png`，在 `Offer` 上带可选的 `png` 标记。新版桌面接收端立即取回，校验 PNG 和解码尺寸，把像素写进系统剪贴板后答 `Ready`。写任务会丢弃被新内容取代的下载；按尺寸和像素而不是压缩后的字节判断回声。复制的是图片**文件**时没有这个标记，不管叫什么名字都等粘贴才传。只会接文件的客户端可以忽略标记。
 
 下面说“给的一方”是剪贴板里有文件的那一端，“取的一方”是要粘贴的那一端。
 
@@ -299,7 +326,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 平台 | 做法 |
 |---|---|
 | Windows | OLE 虚拟文件（`FileGroupDescriptorW` + `FileContents`，和远程桌面一样，`client/src-tauri/src/clipfiles/windows.rs`）：资源管理器粘贴时才要整棵树和每个文件的内容，`IStream::Read` 读多少取多少，进度条和取消都是资源管理器自己的。不提供 `CF_HDROP`，本机的剪贴板同步也就不会把它当成本机复制了文件、又公告回去。退出时不调 `OleFlushClipboard`（那会把所有格式都要一遍）。被控端在系统服务里时由托盘放，见 [Windows 服务](#windows-服务) |
-| Linux | 只读的 FUSE 文件系统（`fuser`），挂在 `$XDG_RUNTIME_DIR/airhand-clip/<进程号>`，每个公告一个子目录；X11 剪贴板里放 `text/uri-list`、`x-special/gnome-copied-files` 和路径文本。文件管理器列哪个目录才向对方列，读到哪里才取到哪里。退出时卸载（收到 SIGTERM / SIGINT 也一样）；崩溃、被强制结束留下的挂载点下次启动时卸掉。没有 FUSE 时不放，只同步文本 |
+| Linux | 只读的 FUSE 文件系统（`fuser`），挂在 `$XDG_RUNTIME_DIR/airhand-clip/<进程号>`，每个公告一个子目录；X11 剪贴板里放 `text/uri-list`、`x-special/gnome-copied-files` 和路径文本。文件管理器列哪个目录才向对方列，读到哪里才取到哪里。退出时卸载（收到 SIGTERM / SIGINT 也一样）；崩溃、被强制结束留下的挂载点下次启动时卸掉。没有 FUSE 时放不了文件清单；文字和位图同步不需要 FUSE |
 | macOS | 在内存中保留最新公告后回复 `Ready`。用户在菜单栏选“接收文件到…”并确认目标目录后，才列目录、分块取文件。每个顶层项目先写入同卷的私有临时目录，完整后以独占改名发布。临时目录的恢复记录和清理见[卸载](usage.zh-CN.md#macos)。 |
 | Android | `ClipFilesProvider` 提供 content URI（`content://<包名>.clipfiles/...`），别的应用读的时候才取。Android 8 起是代理文件描述符（`StorageManager.openProxyFileDescriptor`，可以跳着读），之前是管道。剪贴板里只放文件，文件夹只能在通知里“保存到下载”（Android 10 起经 MediaStore，之前存在应用自己的目录） |
 | 网页控制台 | 不进本机剪贴板（网页写不了文件）：提示“对方复制了 N 项”，点“下载”才取。Chrome / Edge 存进用户选的文件夹 / 文件，边取边写；别的浏览器在内存里拼好（几个文件、文件夹打成不压缩的 ZIP），最多 1 GiB |
@@ -309,7 +336,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 ## 磁盘上的文件
 
 - Airhand 要保存的东西（设置、本机的控制码、我的设备）都在一个 `config.toml` 里（见[配置文件](usage.zh-CN.md#配置文件)）。日志从不写文件：写到 stderr，Windows 服务写到 `OutputDebugString`
-- 被控端模式**不创建 WebView**。在 Mac 上主动接收文件时，临时目录和恢复记录只用于未完成的传输
+- 控制台没打开时**不创建 WebView**（被控端用不到它）。在 Mac 上主动接收文件时，临时目录和恢复记录只用于未完成的传输
 - 单实例锁用的是内核对象而不是锁文件：Windows 是命名互斥量，Linux 是抽象命名空间的 Unix 套接字，macOS 是登记在 bootstrap 服务里的 Mach 端口名
 - 控制台的 WebView 需要数据目录：放在临时目录下的随机子目录，开启隐私模式（不保存 Cookie 和缓存），关闭窗口或退出程序时删除；进程被强制结束时，下次启动会清理残留。macOS 的 WKWebView 不需要数据目录，隐私模式下不保存网页数据
 - macOS 上还有几样东西不在 Airhand 的目录里，是系统记着的、或者系统框架以 Airhand 的名义建的：登录时自动启动（系统的登录项）、“屏幕与系统录音”“辅助功能”等权限记录、WebKit 和 Metal 在系统临时 / 缓存目录里建的几个目录（大多是空的）、用户挪动或关掉菜单栏图标时系统记下的设置（`~/Library/Preferences/app.airhand.client.plist`，Airhand 自己不用）。完整的清单和卸载时怎么一起清掉见[卸载 → macOS](usage.zh-CN.md#macos)
